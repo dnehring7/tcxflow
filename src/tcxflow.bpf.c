@@ -16,7 +16,8 @@
 
 #include <linux/bpf.h>
 #include <linux/if_ether.h>
-#include <linux/in.h>
+#include <linux/in.h> // IWYU pragma: keep (include-cleaner does not count the IPPROTO_* uses)
+#include <linux/in6.h>
 #include <linux/ip.h>
 #include <linux/ipv6.h>
 
@@ -54,6 +55,8 @@ static_assert(sizeof(struct flow_val) == 40, "flow_val layout");
  * Hash maps are preallocated (the default), so the packet path never allocates memory.
  */
 /// @cond BPF_MAPS
+// libbpf rejects static maps and programs: they keep external linkage, as the license does.
+// NOLINTBEGIN(misc-use-internal-linkage,cppcoreguidelines-avoid-non-const-global-variables)
 struct flow_map {
     __uint(type, BPF_MAP_TYPE_HASH);
     __uint(max_entries, 131072); // set by the exporter (max-flows)
@@ -83,6 +86,7 @@ struct {
     __type(key, __u32);
     __type(value, struct flow_stats);
 } stats SEC(".maps");
+// NOLINTEND(misc-use-internal-linkage,cppcoreguidelines-avoid-non-const-global-variables)
 
 /*
  * The kernel's struct sk_buff, only the fields read here: CO-RE takes their offsets from the
@@ -123,8 +127,9 @@ static __always_inline void cas_time(__u64 *t, __u64 now, bool later) {
     for (int i = 0; i < CAS_TRIES && (later ? seen < now : now < seen); i++) {
         const __u64 prev = __sync_val_compare_and_swap(t, seen, now);
 
-        if (prev == seen)
+        if (prev == seen) {
             break;
+        }
         seen = prev;
     }
 }
@@ -188,14 +193,17 @@ static __always_inline int account(struct __sk_buff *skb, enum flow_dir dir) {
         for (int i = 0; i < VLAN_MAX; i++) {
             __be16 tag[2]; // TCI, then the ethertype it encapsulates
 
-            if (proto != bpf_htons(ETH_P_8021Q) && proto != bpf_htons(ETH_P_8021AD))
+            if (proto != bpf_htons(ETH_P_8021Q) && proto != bpf_htons(ETH_P_8021AD)) {
                 break;
-            if (LOAD(off, &tag))
+            }
+            if (LOAD(off, &tag)) {
                 goto trunc;
-            if (!key.vlan)
+            }
+            if (!key.vlan) {
                 key.vlan = bpf_ntohs(tag[0]) & VLAN_VID_MASK;
-            else if (!key.vlan_inner)
+            } else if (!key.vlan_inner) {
                 key.vlan_inner = bpf_ntohs(tag[0]) & VLAN_VID_MASK;
+            }
             proto = tag[1];
             off += sizeof(tag);
         }
@@ -204,8 +212,9 @@ static __always_inline int account(struct __sk_buff *skb, enum flow_dir dir) {
     if (proto == bpf_htons(ETH_P_IP)) {
         struct iphdr ip;
 
-        if (LOAD(off, &ip) || ip.version != 4 || ip.ihl < 5)
+        if (LOAD(off, &ip) || ip.version != 4 || ip.ihl < 5) {
             goto trunc;
+        }
         key.ipver = 4;
         __builtin_memcpy(key.src, &ip.saddr, 4);
         __builtin_memcpy(key.dst, &ip.daddr, 4);
@@ -218,25 +227,28 @@ static __always_inline int account(struct __sk_buff *skb, enum flow_dir dir) {
         // Only a BIG TCP super-packet (GSO, over 64 KiB) has no length. Any other length that
         // contradicts the header or the packet is malformed: the stack drops such packets, and
         // fields read past the IP length would come from padding.
-        if (!l3len && skb->gso_size && skb->len - off > BIG_LEN)
+        if (!l3len && skb->gso_size && skb->len - off > BIG_LEN) {
             l3len = skb->len - off;
-        else if (l3len < hdrs || l3len > skb->len - off)
+        } else if (l3len < hdrs || l3len > skb->len - off) {
             goto trunc;
-        if (ip.frag_off & bpf_htons(IP_OFFSET))
+        }
+        if (ip.frag_off & bpf_htons(IP_OFFSET)) {
             has_l4 = 0; // only the first fragment carries the ports: later ones form their own flow
-        else if (ip.frag_off & bpf_htons(IP_MF))
+        } else if (ip.frag_off & bpf_htons(IP_MF)) {
             first_frag = 1;
+        }
     } else if (proto == bpf_htons(ETH_P_IPV6)) {
         struct ipv6hdr ip6;
-        __u8 tclass;
-        __u8 nh;
+        __u8 tclass = 0;
+        __u8 nh = 0;
 
-        if (LOAD(off, &ip6) || ip6.version != 6)
+        if (LOAD(off, &ip6) || ip6.version != 6) {
             goto trunc;
+        }
         key.ipver = 6;
         __builtin_memcpy(key.src, &ip6.saddr, 16);
         __builtin_memcpy(key.dst, &ip6.daddr, 16);
-        tclass = (__u8)((ip6.priority << 4) | (ip6.flow_lbl[0] >> 4));
+        tclass = (__u8)(((unsigned)ip6.priority << 4) | ((unsigned)ip6.flow_lbl[0] >> 4));
         key.tos = tclass & (__u8)~ECN_MASK;
         ecn = tclass & ECN_MASK;
         l3len = bpf_ntohs(ip6.payload_len) + sizeof(ip6);
@@ -249,48 +261,56 @@ static __always_inline int account(struct __sk_buff *skb, enum flow_dir dir) {
 
             if (nh == NEXTHDR_HOP && !LOAD(l4off, &jh) && jh[1] == 0 && jh[2] == IPV6_TLV_JUMBO && jh[3] == 4) {
                 l3len = sizeof(ip6) + (((__u32)jh[4] << 24) | ((__u32)jh[5] << 16) | ((__u32)jh[6] << 8) | jh[7]);
-                if (l3len <= sizeof(ip6) + BIG_LEN) // a jumbo length must exceed 65535
+                if (l3len <= sizeof(ip6) + BIG_LEN) { // a jumbo length must exceed 65535
                     goto trunc;
+                }
                 // Linux puts this header on its BIG TCP super-packets and removes it before
                 // segmentation: no segment on the wire carries it.
-                if (skb->gso_size && jh[0] == IPPROTO_TCP)
+                if (skb->gso_size && jh[0] == IPPROTO_TCP) {
                     transient = 8;
+                }
             } else if (skb->gso_size && skb->len - off > BIG_LEN) {
                 l3len = skb->len - off;
             }
         }
-        if (l3len > skb->len - off)
+        if (l3len > skb->len - off) {
             goto trunc;
+        }
 #pragma unroll
         for (int i = 0; i < IPV6_EXT_MAX; i++) {
             __u8 eh[8];
 
-            if (!ipv6_ext(nh))
+            if (!ipv6_ext(nh)) {
                 break;
-            if (l4off + sizeof(eh) > off + l3len || LOAD(l4off, &eh))
+            }
+            if (l4off + sizeof(eh) > off + l3len || LOAD(l4off, &eh)) {
                 goto trunc;
+            }
             if (nh == NEXTHDR_FRAG) {
                 l4off += 8;
-                if (((eh[2] << 8) | eh[3]) & 0xfff8) {
+                if ((((unsigned)eh[2] << 8) | eh[3]) & 0xfff8) {
                     has_l4 = 0; // not the first fragment
                     nh = eh[0];
                     break;
                 }
             } else if (nh == NEXTHDR_AUTH) {
-                if (!eh[1]) // shorter than its SPI and sequence number (RFC 4302)
+                if (!eh[1]) { // shorter than its SPI and sequence number (RFC 4302)
                     goto trunc;
+                }
                 l4off += (eh[1] + 2U) * 4U;
             } else {
                 l4off += (eh[1] + 1U) * 8U;
             }
             nh = eh[0];
-            if (l4off > off + l3len)
+            if (l4off > off + l3len) {
                 goto trunc;
+            }
         }
         // RFC 8200 asks receivers to accept longer chains, though senders should not build them:
         // counted without ports, with the header where parsing stopped as the protocol.
-        if (has_l4 && ipv6_ext(nh))
+        if (has_l4 && ipv6_ext(nh)) {
             has_l4 = 0;
+        }
         l4proto = nh;
         hdrs = l4off - off;
     } else {
@@ -306,17 +326,19 @@ static __always_inline int account(struct __sk_buff *skb, enum flow_dir dir) {
     // counted without ports, like the fragments after it. IPv6 has to carry the whole header chain
     // in the first fragment (RFC 8200), and the kernel drops first fragments that do not.
     if (has_l4) {
-        if (l4proto == IPPROTO_TCP)
+        if (l4proto == IPPROTO_TCP) {
             need = 20;
-        else if (l4proto == IPPROTO_SCTP || l4proto == IPPROTO_DCCP)
+        } else if (l4proto == IPPROTO_SCTP || l4proto == IPPROTO_DCCP) {
             need = 12;
-        else if (l4proto == IPPROTO_UDP || l4proto == IPPROTO_UDPLITE)
+        } else if (l4proto == IPPROTO_UDP || l4proto == IPPROTO_UDPLITE) {
             need = 8;
-        else if (l4proto == IPPROTO_ICMP || l4proto == PROTO_ICMPV6)
+        } else if (l4proto == IPPROTO_ICMP || l4proto == PROTO_ICMPV6) {
             need = 4; // type, code, checksum
+        }
         if (l4off + need > end) {
-            if (!first_frag)
+            if (!first_frag) {
                 goto trunc;
+            }
             has_l4 = 0;
             need = 0;
         }
@@ -324,35 +346,40 @@ static __always_inline int account(struct __sk_buff *skb, enum flow_dir dir) {
     if (has_l4 && l4proto == IPPROTO_TCP) {
         __u8 th[14]; // ports, sequence, acknowledgment, data offset, flags
 
-        if (LOAD(l4off, &th))
+        if (LOAD(l4off, &th)) {
             goto trunc;
+        }
         need = (th[12] >> 4) * 4U;
         // A data offset below 5 words is no TCP header. Options past the IP length are padding,
         // except in a first fragment, which may end inside them.
-        if (need < 20 || (l4off + need > end && !first_frag))
+        if (need < 20 || (l4off + need > end && !first_frag)) {
             goto trunc;
+        }
         __builtin_memcpy(&key.sport, &th[0], 2);
         __builtin_memcpy(&key.dport, &th[2], 2);
         tcpfl = th[13] | ((th[12] & 0x0fU) << 8); // all 12 bits besides the data offset
     } else if (has_l4 && (l4proto == IPPROTO_ICMP || l4proto == PROTO_ICMPV6)) {
         __u8 tc[2];
 
-        if (LOAD(l4off, &tc))
+        if (LOAD(l4off, &tc)) {
             goto trunc;
-        key.dport = bpf_htons((tc[0] << 8) | tc[1]);
+        }
+        key.dport = bpf_htons(((unsigned)tc[0] << 8) | tc[1]);
     } else if (has_l4 && need) { // UDP, UDP-Lite, SCTP and DCCP start with the ports
         __be16 ports[4];         // UDP: then its length and checksum
         __u32 ulen = 0;
 
-        if (LOAD(l4off, &ports))
+        if (LOAD(l4off, &ports)) {
             goto trunc;
+        }
         // The kernel drops UDP whose length is shorter than the header or longer than the IP
         // payload. Length 0 in IPv6 means a jumbogram (RFC 2675); the length in a first fragment
         // covers all fragments, in a GRO/GSO packet it is the stack's.
         ulen = bpf_ntohs(ports[2]);
         if (l4proto == IPPROTO_UDP &&
-            ((ulen < 8 && (ulen || key.ipver != 6)) || (ulen > end - l4off && !first_frag && !skb->gso_size)))
+            ((ulen < 8 && (ulen || key.ipver != 6)) || (ulen > end - l4off && !first_frag && !skb->gso_size))) {
             goto trunc;
+        }
         key.sport = ports[0];
         key.dport = ports[1];
     }
@@ -361,10 +388,12 @@ static __always_inline int account(struct __sk_buff *skb, enum flow_dir dir) {
     // GRO/TSO super-packets: count every segment with its own headers. Untrusted GSO packets
     // (virtio-net, tun/tap) come with gso_segs 0: derive the count from gso_size like the kernel.
     pkts = skb->gso_segs;
-    if (!pkts && skb->gso_size && l3len > hdrs)
+    if (!pkts && skb->gso_size && l3len > hdrs) {
         pkts = (l3len - hdrs + skb->gso_size - 1) / skb->gso_size;
-    if (!pkts)
+    }
+    if (!pkts) {
         pkts = 1;
+    }
     bytes = l3len - transient + ((pkts - 1) * (hdrs - transient));
 
     // Interfaces are part of the key: one record per interface and direction, like the NetFlow
@@ -378,8 +407,9 @@ static __always_inline int account(struct __sk_buff *skb, enum flow_dir dir) {
     }
 
     flows = bpf_map_lookup_elem(&active, &zero);
-    if (!flows) // not set yet: the exporter fills active[0] before attaching
+    if (!flows) { // not set yet: the exporter fills active[0] before attaching
         return TCX_NEXT;
+    }
     now = bpf_ktime_get_coarse_ns(); // cheaper than a clock read; jiffies resolution suits flow times
 
     // Most packets belong to a known flow: one lookup. A new flow is inserted with BPF_NOEXIST, so
@@ -395,8 +425,9 @@ static __always_inline int account(struct __sk_buff *skb, enum flow_dir dir) {
             .ecn = ecn, // the key has only the DSCP: the TOS byte exported is that of the first packet
         };
 
-        if (!bpf_map_update_elem(flows, &key, &nv, BPF_NOEXIST))
+        if (!bpf_map_update_elem(flows, &key, &nv, BPF_NOEXIST)) {
             return TCX_NEXT;
+        }
         val = bpf_map_lookup_elem(flows, &key); // lost a race, or the map is full
         if (!val) {
             count(STAT_FULL_PKTS, pkts, STAT_FULL_BYTES, bytes);
@@ -411,10 +442,12 @@ static __always_inline int account(struct __sk_buff *skb, enum flow_dir dir) {
     // last_ns only moves forward: CPUs read the coarse clock at slightly different moments, and a
     // plain store could put an older time over a newer one, even before first_ns. The clock ticks
     // once per jiffy, so the compare-and-swap runs about once per jiffy per flow, not per packet.
-    if (val->last_ns < now)
+    if (val->last_ns < now) {
         cas_time(&val->last_ns, now, true);
-    if ((val->tcp_flags | tcpfl) != val->tcp_flags) // flags rarely change: skip the atomic OR
+    }
+    if ((val->tcp_flags | tcpfl) != val->tcp_flags) { // flags rarely change: skip the atomic OR
         __sync_fetch_and_or(&val->tcp_flags, tcpfl);
+    }
     return TCX_NEXT;
 
 trunc:
@@ -422,6 +455,8 @@ trunc:
     return TCX_NEXT;
 }
 
+// The programs and the license: external linkage, as for the maps.
+// NOLINTBEGIN(misc-use-internal-linkage,cppcoreguidelines-avoid-non-const-global-variables)
 int tcxflow_ingress(struct __sk_buff *skb);
 int tcxflow_egress(struct __sk_buff *skb);
 
@@ -448,3 +483,4 @@ int tcxflow_egress(struct __sk_buff *skb) { return account(skb, FLOW_DIR_OUT); }
  * matching the SPDX identifier above. It also lets the program use GPL-only helpers.
  */
 char LICENSE[] SEC("license") = "GPL";
+// NOLINTEND(misc-use-internal-linkage,cppcoreguidelines-avoid-non-const-global-variables)

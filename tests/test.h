@@ -57,7 +57,7 @@ static int tests_failed;
     } while (0)
 
 /* Print the summary and return the process exit status. */
-static inline int test_summary(void) {
+static inline int test_summary() {
     (void)printf("%d tests, %d failed\n", tests_run, tests_failed);
     return tests_failed ? 1 : 0;
 }

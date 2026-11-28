@@ -91,11 +91,12 @@ static int cmd_check(const struct config *cfg) {
 /* stats / interfaces: ask the running exporter over the control socket. */
 static int cmd_query(const char *socket_path, const char *cmd) {
     if (control_request(socket_path, cmd, stdout)) {
-        if (errno == ENODATA)
+        if (errno == ENODATA) {
             (void)fprintf(stderr, "tcxflow: no reply from %s (not tcxflow's control socket?)\n", socket_path);
-        else
+        } else {
             (void)fprintf(stderr, "tcxflow: cannot reach %s: %s%s\n", socket_path, strerror(errno),
                           errno == ENOENT || errno == ECONNREFUSED ? " (is tcxflow running?)" : "");
+        }
         return EXIT_ERROR;
     }
     return EXIT_OK;
@@ -128,8 +129,9 @@ int main(int argc, char **argv) {
     int opt = 0;
     int idx = 0;
 
-    for (int i = 0; i < CONFIG_N_OPTIONS; i++)
+    for (int i = 0; i < CONFIG_N_OPTIONS; i++) {
         options[i] = (struct option){.name = config_options[i], .has_arg = required_argument};
+    }
     memcpy(&options[CONFIG_N_OPTIONS], other, sizeof(other));
     while ((opt = getopt_long(argc, argv, "i:s:c:vVh", options, &idx)) != -1) {
         const char *key = nullptr;
@@ -165,10 +167,13 @@ int main(int argc, char **argv) {
             return EXIT_USAGE;
         }
         cli[n_cli++] = (struct cli_option){.key = key, .value = optarg};
-        cli_targets |= !strcmp(key, "interface") || !strcmp(key, "collector");
+        if (!strcmp(key, "interface") || !strcmp(key, "collector")) {
+            cli_targets = true;
+        }
     }
-    if (optind < argc)
+    if (optind < argc) {
         cmd = argv[optind++];
+    }
     if (optind < argc || (strcmp(cmd, "run") != 0 && strcmp(cmd, "stats") != 0 && strcmp(cmd, "interfaces") != 0 &&
                           strcmp(cmd, "check") != 0)) {
         usage(stderr);
@@ -179,8 +184,9 @@ int main(int argc, char **argv) {
     // command line skip the default file: a quick manual test must not add to the interfaces
     // and collectors of the installed service.
     config_init(&cfg);
-    if (!config_path && !cli_targets && !access(CONFIG_DEFAULT_PATH, F_OK))
+    if (!config_path && !cli_targets && !access(CONFIG_DEFAULT_PATH, F_OK)) {
         config_path = CONFIG_DEFAULT_PATH;
+    }
     if (config_path && config_load(&cfg, config_path, err, sizeof(err))) {
         (void)fprintf(stderr, "tcxflow: %s\n", err);
         return EXIT_ERROR;
@@ -192,14 +198,16 @@ int main(int argc, char **argv) {
         }
     }
 
-    if (!strcmp(cmd, "stats") || !strcmp(cmd, "interfaces"))
+    if (!strcmp(cmd, "stats") || !strcmp(cmd, "interfaces")) {
         return cmd_query(cfg.socket, cmd);
+    }
     if (config_validate(&cfg, err, sizeof(err))) {
         (void)fprintf(stderr, "tcxflow: %s (see tcxflow --help)\n", err);
         return EXIT_ERROR;
     }
-    if (!strcmp(cmd, "check"))
+    if (!strcmp(cmd, "check")) {
         return cmd_check(&cfg);
+    }
 
     (void)setvbuf(stderr, nullptr, _IOLBF, 0);
     meter_set_verbose(verbose);

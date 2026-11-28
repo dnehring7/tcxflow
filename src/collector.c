@@ -31,8 +31,9 @@ static constexpr size_t TEMPLATE_MSG_MAX = 512; ///< buffer for a template messa
 
 /* Copy n bytes of src into dst as a string; fails if empty or too long. */
 static int copy_part(char *dst, size_t dstlen, const char *src, size_t n) {
-    if (n == 0 || n >= dstlen)
+    if (n == 0 || n >= dstlen) {
         return -1;
+    }
     memcpy(dst, src, n);
     dst[n] = '\0';
     return 0;
@@ -41,11 +42,13 @@ static int copy_part(char *dst, size_t dstlen, const char *src, size_t n) {
 static bool valid_port(const char *port) {
     unsigned long val = 0;
 
-    if (!*port || strlen(port) > 5)
+    if (!*port || strlen(port) > 5) {
         return false;
+    }
     for (const char *p = port; *p; p++) {
-        if (*p < '0' || *p > '9')
+        if (*p < '0' || *p > '9') {
             return false;
+        }
         val = (val * 10) + (unsigned long)(*p - '0');
     }
     return val >= 1 && val <= 65535;
@@ -58,22 +61,27 @@ int collector_split(const char *spec, char *host, size_t hostlen, char *port, si
     if (spec[0] == '[') { // [ipv6] or [ipv6]:port
         const char *end = strchr(spec, ']');
 
-        if (!end || copy_part(host, hostlen, spec + 1, (size_t)(end - spec - 1)))
+        if (!end || copy_part(host, hostlen, spec + 1, (size_t)(end - spec - 1))) {
             return -1;
-        if (end[1] == ':')
+        }
+        if (end[1] == ':') {
             portstr = end + 2;
-        else if (end[1] != '\0')
+        } else if (end[1] != '\0') {
             return -1;
+        }
     } else if (colon && colon == strchr(spec, ':')) { // exactly one colon: host:port
-        if (copy_part(host, hostlen, spec, (size_t)(colon - spec)))
+        if (copy_part(host, hostlen, spec, (size_t)(colon - spec))) {
             return -1;
+        }
         portstr = colon + 1;
     } else { // host name, IPv4 address or bare IPv6 address
-        if (copy_part(host, hostlen, spec, strlen(spec)))
+        if (copy_part(host, hostlen, spec, strlen(spec))) {
             return -1;
+        }
     }
-    if (!valid_port(portstr) || copy_part(port, portlen, portstr, strlen(portstr)))
+    if (!valid_port(portstr) || copy_part(port, portlen, portstr, strlen(portstr))) {
         return -1;
+    }
     return 0;
 }
 
@@ -86,17 +94,20 @@ size_t collector_max_message(struct collector *c) {
         struct sockaddr_storage sa = {};
         socklen_t salen = sizeof(sa);
 
-        if (getsockname(c->fd, (struct sockaddr *)&sa, &salen))
+        if (getsockname(c->fd, (struct sockaddr *)&sa, &salen)) {
             return 0;
+        }
         c->family = sa.ss_family;
     }
     if (c->family == AF_INET6) {
-        if (getsockopt(c->fd, IPPROTO_IPV6, IPV6_MTU, &mtu, &mtulen) || mtu <= IPV6_UDP_HDRS)
+        if (getsockopt(c->fd, IPPROTO_IPV6, IPV6_MTU, &mtu, &mtulen) || mtu <= IPV6_UDP_HDRS) {
             return 0;
+        }
         return (size_t)mtu - IPV6_UDP_HDRS;
     }
-    if (getsockopt(c->fd, IPPROTO_IP, IP_MTU, &mtu, &mtulen) || mtu <= IPV4_UDP_HDRS)
+    if (getsockopt(c->fd, IPPROTO_IP, IP_MTU, &mtu, &mtulen) || mtu <= IPV4_UDP_HDRS) {
         return 0;
+    }
     return (size_t)mtu - IPV4_UDP_HDRS;
 }
 
@@ -109,12 +120,14 @@ static ssize_t send_msg(const struct collector *c, const void *msg, size_t len) 
         struct pollfd pfd = {.fd = c->fd, .events = POLLOUT};
         uint64_t ms = 0;
 
-        if (now >= c->wait_until_ns)
+        if (now >= c->wait_until_ns) {
             break;
+        }
         ms = (c->wait_until_ns - now + NSEC_PER_MSEC - 1) / NSEC_PER_MSEC;
         // EINTR is a stop signal: the final export still needs this message.
-        if (poll(&pfd, 1, ms > INT_MAX ? INT_MAX : (int)ms) < 0 && errno != EINTR)
+        if (poll(&pfd, 1, ms > INT_MAX ? INT_MAX : (int)ms) < 0 && errno != EINTR) {
             return -1;
+        }
         n = send(c->fd, msg, len, MSG_DONTWAIT);
     }
     return n;
@@ -127,10 +140,12 @@ static int send_templates(const struct collector *c, collector_templates_fn temp
     size_t n = 0;
 
     for (unsigned i = 0; (n = templates(ctx, i, buf, sizeof(buf))) != 0; i++) {
-        if (n >= IPFIX_HDR_LEN && len >= IPFIX_HDR_LEN) // not in the tests' mock messages
+        if (n >= IPFIX_HDR_LEN && len >= IPFIX_HDR_LEN) { // not in the tests' mock messages
             memcpy(buf + IPFIX_HDR_SEQ, (const uint8_t *)msg + IPFIX_HDR_SEQ, sizeof(uint32_t));
-        if (send_msg(c, buf, n) < 0)
+        }
+        if (send_msg(c, buf, n) < 0) {
             return -1;
+        }
     }
     return 0;
 }
@@ -139,8 +154,9 @@ static int send_templates(const struct collector *c, collector_templates_fn temp
 static int export_result(struct collector *c, const void *msg, size_t len, collector_templates_fn templates, void *ctx,
                          ssize_t n) {
     if (n < 0 && errno == ECONNREFUSED) {
-        if (!c->refused)
+        if (!c->refused) {
             log_msg("collector %s: port unreachable, the collector is down or restarting", c->name);
+        }
         c->refused = true;
         // While it is still down, the templates draw the next refusal, which this send then reports.
         (void)send_templates(c, templates, ctx, msg, len);
@@ -149,18 +165,20 @@ static int export_result(struct collector *c, const void *msg, size_t len, colle
     if (n < 0) {
         const int err = errno;
 
-        if (c->failing++ == 0 && !c->refused) // a refusal has been logged already
+        if (c->failing++ == 0 && !c->refused) { // a refusal has been logged already
             log_msg("collector %s: %s (counting the messages not sent)", c->name, strerror(err));
+        }
         c->errors++;
         c->templates_due = true;
         errno = err;
         return -1;
     }
     // One message for the end of an outage: the first that went out without a refusal.
-    if (c->failing)
+    if (c->failing) {
         log_msg("collector %s: reachable again, %llu messages not sent", c->name, (unsigned long long)c->failing);
-    else if (c->refused)
+    } else if (c->refused) {
         log_msg("collector %s: reachable again", c->name);
+    }
     c->failing = 0;
     c->refused = false;
     c->sent++;
@@ -168,8 +186,9 @@ static int export_result(struct collector *c, const void *msg, size_t len, colle
 }
 
 int collector_export(struct collector *c, const void *msg, size_t len, collector_templates_fn templates, void *ctx) {
-    if (c->templates_due && !send_templates(c, templates, ctx, msg, len))
+    if (c->templates_due && !send_templates(c, templates, ctx, msg, len)) {
         c->templates_due = false;
+    }
     return export_result(c, msg, len, templates, ctx, send_msg(c, msg, len));
 }
 
@@ -195,8 +214,9 @@ void collector_export_batch(struct collector *c, struct mmsghdr *msgs, unsigned 
         i += (unsigned)k;
         // Stopped early: a full buffer, or an error it reported to nobody, maybe a refusal by a
         // restarted collector. The templates go first again, the next message waits for room.
-        if (i < n)
+        if (i < n) {
             c->templates_due = true;
+        }
     }
 }
 
@@ -223,11 +243,13 @@ int collector_open(const char *spec, char *err, size_t errlen) {
     // address is tried: an IPv6 address first in the list may have no route on this host.
     for (const struct addrinfo *cur = ai; cur; cur = cur->ai_next) {
         fd = socket(cur->ai_family, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
-        if (fd >= 0 && !connect(fd, cur->ai_addr, cur->ai_addrlen))
+        if (fd >= 0 && !connect(fd, cur->ai_addr, cur->ai_addrlen)) {
             break;
+        }
         rc = errno;
-        if (fd >= 0)
+        if (fd >= 0) {
             (void)close(fd);
+        }
         fd = -1;
     }
     if (fd < 0) {
@@ -237,8 +259,9 @@ int collector_open(const char *spec, char *err, size_t errlen) {
     }
     // A large buffer absorbs the burst when many flows end in one tick. SO_SNDBUFFORCE ignores
     // net.core.wmem_max (needs CAP_NET_ADMIN); SO_SNDBUF is capped by it.
-    if (setsockopt(fd, SOL_SOCKET, SO_SNDBUFFORCE, &sndbuf, sizeof(sndbuf)))
+    if (setsockopt(fd, SOL_SOCKET, SO_SNDBUFFORCE, &sndbuf, sizeof(sndbuf))) {
         (void)setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf));
+    }
     freeaddrinfo(ai);
     return fd;
 }

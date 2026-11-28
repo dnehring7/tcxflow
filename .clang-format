@@ -4,7 +4,7 @@
 # Code style for tcxflow
 
 ---
-Language: Cpp
+Language: C
 BasedOnStyle: LLVM
 
 ColumnLimit: 120

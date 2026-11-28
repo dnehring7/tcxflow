@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # Copyright (C) 2026 Dirk Nehring <dnehring@gmx.net>
 #
-# On a new release tag (vX.Y.Z): run ci, build & sign RPMs (AlmaLinux 10) and DEBs (Debian 13),
+# On a release tag (vX.Y.Z): run ci, build & sign RPMs (AlmaLinux 10) and DEBs (Debian 13),
 # attach them to the GitHub Release, and publish DNF / APT repos via GitHub Pages.
 #
 # Prereqs:
@@ -15,39 +15,35 @@ on:
     tags: ['v*.*.*']
 
 permissions:
-  contents: read   # publish overrides to write for action-gh-release
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}
   cancel-in-progress: false
 
-# bash -eo pipefail: a failing command in a pipe (curl | sed) fails the step.
+# bash, not the containers' sh, and with -o pipefail: a failing curl in
+# "curl | sed >> file" fails the step instead of writing a truncated file.
 defaults:
   run:
     shell: bash
 
 env:
   TAG: ${{ github.ref_name }}
+  PKG: tcxflow
   EL_REL: '10'
   CODENAME: trixie
 
 jobs:
-  # Formatting, lint, strict builds on every distribution, BPF and end-to-end tests: no
-  # packages from a tag that fails them.
+  # No packages from a tag that fails lint, the builds or the BPF and end-to-end tests.
   ci:
     uses: ./.github/workflows/ci.yml
 
-  # ================================================================
-  # rpm -- build + sign RPMs, assemble the dnf repo (AlmaLinux 10)
-  # ================================================================
   rpm:
     name: rpm (almalinux 10)
     needs: ci
     runs-on: ubuntu-26.04
+    timeout-minutes: 15
     container: almalinux:10
-    outputs:
-      version: ${{ steps.prep.outputs.version }}
-
     steps:
       - name: Install build prerequisites
         run: |
@@ -56,12 +52,20 @@ jobs:
 
       - name: Checkout tag source
         uses: actions/checkout@v7
-
-      - name: Prepare build
-        id: prep
-        uses: ./.github/actions/prepare-build
         with:
-          tag: ${{ env.TAG }}
+          persist-credentials: false
+
+      - name: Check version & install build deps
+        run: |
+          # The tarball is the tagged tree as committed, so it must already
+          # carry the tag's version.
+          V=${TAG#v}
+          [[ "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+            && grep -q "^#define TCXFLOW_VERSION \"${TAG}\"" src/util.h \
+            && [[ "$(awk '$1 == "Version:" {print $2}' "${PKG}.spec")" == "${V}" ]] \
+            || { echo "::error::${TAG}, src/util.h and ${PKG}.spec must agree on vX.Y.Z"; exit 1; }
+          echo "V=${V}" >> "${GITHUB_ENV}"
+          dnf builddep -y --enablerepo=crb "${PKG}.spec"
 
       - name: Import GPG key
         id: gpg
@@ -69,39 +73,27 @@ jobs:
         with:
           gpg_private_key: ${{ secrets.GPG_PRIVATE_KEY }}
 
-      - name: Configure rpm signing
-        env:
-          KEYFP: ${{ steps.gpg.outputs.fingerprint }}
-        run: |
-          cat > ~/.rpmmacros <<EOF
-          %_gpg_name ${KEYFP}
-          %_gpg_sign_cmd_extra_args --batch --pinentry-mode loopback
-          EOF
-
-      - name: Install build deps
-        run: dnf builddep -y --enablerepo=crb tcxflow.spec
-
       - name: Build, sign & assemble repo
         env:
           KEYFP: ${{ steps.gpg.outputs.fingerprint }}
         run: |
           git config --global --add safe.directory '*'
-          git archive --format=tar.gz --prefix="tcxflow-${V}/" HEAD -o "tcxflow-${V}.tar.gz"
+          git archive --format=tar.gz --prefix="${PKG}-${V}/" HEAD -o "${PKG}-${V}.tar.gz"
           # find-debuginfo strips the binary (debug_package %{nil} would leave its symbol table); its
           # -debuginfo / -debugsource packages are not published, as the .deb has no -dbgsym.
-          rpmbuild -ta "tcxflow-${V}.tar.gz"
-          rm "${HOME}"/rpmbuild/RPMS/x86_64/tcxflow-debug*.rpm
-          rpm --addsign "${HOME}"/rpmbuild/RPMS/x86_64/*.rpm "${HOME}"/rpmbuild/SRPMS/*.rpm
-          # Repo layout matches the URL the .repo file will hand to dnf:
+          rpmbuild -ta "${PKG}-${V}.tar.gz"
+          rm "${HOME}"/rpmbuild/RPMS/x86_64/"${PKG}"-debug*.rpm
+          rpmsign --addsign --define "_gpg_name ${KEYFP}" \
+            --define '_gpg_sign_cmd_extra_args --batch --pinentry-mode loopback' \
+            "${HOME}"/rpmbuild/RPMS/x86_64/*.rpm "${HOME}"/rpmbuild/SRPMS/*.rpm
+          # Repo layout matches the baseurl of the .repo file:
           #   <pages>/almalinux/<rel>/x86_64/{*.rpm, repodata/}
           REPO_DIR="repo/${EL_REL}/x86_64"
-          mkdir -p "${REPO_DIR}"
+          mkdir -p "${REPO_DIR}" pkgs
           cp "${HOME}"/rpmbuild/RPMS/x86_64/*.rpm "${REPO_DIR}/"
           createrepo_c "${REPO_DIR}/"
           gpg --batch --yes --pinentry-mode loopback --local-user "${KEYFP}" \
             --detach-sign --armor "${REPO_DIR}/repodata/repomd.xml"
-          # Stage release-only artifacts (binary + source RPMs) outside the repo dir.
-          mkdir -p pkgs
           cp "${HOME}"/rpmbuild/RPMS/x86_64/*.rpm "${HOME}"/rpmbuild/SRPMS/*.rpm pkgs/
 
       - name: Test the packages
@@ -112,7 +104,7 @@ jobs:
           gpg --batch --armor --export "${KEYFP}" > /tmp/key.asc
           rpm --import /tmp/key.asc
           for f in pkgs/*.rpm; do rpm -K "$f" | grep -q 'digests signatures OK' || { rpm -K "$f"; exit 1; }; done
-          dnf install -y repo/"${EL_REL}"/x86_64/tcxflow-*.rpm
+          dnf install -y repo/"${EL_REL}"/x86_64/"${PKG}"-*.rpm
           tcxflow --version | grep -qx "tcxflow ${TAG}"
           tcxflow check
           readelf -SW /usr/sbin/tcxflow | awk '/\.symtab/ {print "::error::tcxflow is not stripped"; s = 1} END {exit s}'
@@ -124,18 +116,16 @@ jobs:
           path: |
             repo/
             pkgs/
+          if-no-files-found: error
+          retention-days: 7
 
-  # ================================================================
-  # deb -- build .deb only (Debian 13)
-  # ================================================================
-  # Pure dpkg-buildpackage; no GPG, no repo metadata. The publish job
-  # turns the .deb into a signed apt repo.
+  # Unsigned .deb only: the publish job turns it into a signed apt repo.
   deb:
     name: deb (debian 13)
     needs: ci
     runs-on: ubuntu-26.04
+    timeout-minutes: 15
     container: debian:13
-
     steps:
       - name: Install build prerequisites
         run: |
@@ -146,18 +136,16 @@ jobs:
 
       - name: Checkout tag source
         uses: actions/checkout@v7
-
-      - name: Prepare build
-        uses: ./.github/actions/prepare-build
         with:
-          tag: ${{ env.TAG }}
+          persist-credentials: false
 
       - name: Build .deb
         run: |
           git config --global --add safe.directory '*'
+          V=${TAG#v}
           MAINTAINER=$(git log -1 --format='%an <%ae>' HEAD)
           cat > debian/changelog <<EOF
-          tcxflow (${V}+${CODENAME}1) ${CODENAME}; urgency=medium
+          ${PKG} (${V}+${CODENAME}1) ${CODENAME}; urgency=medium
 
             * Release ${V}
 
@@ -169,7 +157,7 @@ jobs:
       - name: Test the package
         run: |
           # Installable, at the version of the tag, and stripped.
-          apt-get install -y ./_out/tcxflow_*.deb
+          apt-get install -y ./_out/"${PKG}"_*.deb
           tcxflow --version | grep -qx "tcxflow ${TAG}"
           tcxflow check
           readelf -SW /usr/sbin/tcxflow | awk '/\.symtab/ {print "::error::tcxflow is not stripped"; s = 1} END {exit s}'
@@ -179,31 +167,21 @@ jobs:
         with:
           name: deb-debian-${{ env.CODENAME }}
           path: _out/*.deb
+          if-no-files-found: error
+          retention-days: 7
 
-  # ================================================================
-  # publish -- sign apt repo, upload to release, deploy Pages
-  # ================================================================
   publish:
     name: publish
     needs: [rpm, deb]
     runs-on: ubuntu-26.04
+    timeout-minutes: 10
     permissions:
-      contents: write   # softprops/action-gh-release
-      pages: write      # actions/deploy-pages
-      id-token: write   # actions/deploy-pages
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      contents: write   # gh release
     env:
-      VERSION: ${{ needs.rpm.outputs.version }}
-      OWNER: ${{ github.repository_owner }}
-      PKG: ${{ github.event.repository.name }}
       PAGES_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}
-
     steps:
-      # dpkg-dev (dpkg-scanpackages) and gpg come with the runner; apt-utils (apt-ftparchive) is
-      # no longer part of Ubuntu 26.04's base system.
       - name: Install repository tools
+        # The 26.04 image has no apt-utils (apt-ftparchive).
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends apt-utils
@@ -248,19 +226,18 @@ jobs:
 
       - name: Generate repo configs and landing page
         run: |
-          # DNF repo file: dnf fetches gpgkey on first install.
+          # dnf fetches gpgkey on first install.
           cat > "site/almalinux/${EL_REL}/${PKG}.repo" <<REPO
           [${PKG}]
           name=${PKG} packages for AlmaLinux ${EL_REL}
           baseurl=${PAGES_URL}/almalinux/${EL_REL}/x86_64/
           enabled=1
           gpgcheck=1
-          gpgkey=https://github.com/${OWNER}.gpg
+          gpgkey=https://github.com/${GITHUB_REPOSITORY_OWNER}.gpg
           repo_gpgcheck=1
           REPO
-          # DEB822 sources with inline Signed-By: the trust anchor travels
-          # with the file. Each armored line is space-prefixed; blank lines
-          # become " ." per the DEB822 spec.
+          # DEB822 sources with an inline Signed-By, so the trust anchor travels
+          # with the file: armored lines are space-prefixed, blank ones " .".
           cat > "site/debian/${PKG}.sources" <<SOURCES
           Types: deb
           URIs: ${PAGES_URL}/debian/
@@ -268,7 +245,7 @@ jobs:
           Architectures: amd64
           Signed-By:
           SOURCES
-          curl -fsSL "https://github.com/${OWNER}.gpg" \
+          curl -fsSL "https://github.com/${GITHUB_REPOSITORY_OWNER}.gpg" \
             | sed -e 's/^$/./' -e 's/^/ /' \
             >> "site/debian/${PKG}.sources"
           printf '\n' >> "site/debian/${PKG}.sources"
@@ -277,7 +254,7 @@ jobs:
           <html lang="en">
           <head><meta charset="utf-8"><title>${PKG} packages</title></head>
           <body>
-          <h1>${PKG} ${VERSION}</h1>
+          <h1>${PKG} ${TAG#v}</h1>
 
           <h2>Debian 13 / Trixie (amd64)</h2>
           <pre>
@@ -298,22 +275,41 @@ jobs:
           HTML
 
       - name: Upload packages to release
-        uses: softprops/action-gh-release@v3
-        with:
-          tag_name: ${{ env.TAG }}
-          files: |
-            _artifacts/rpm/pkgs/*.rpm
-            _artifacts/deb-*/*.deb
-
-      - name: Configure Pages
-        uses: actions/configure-pages@v6
-        with:
-          enablement: true
+        # The preinstalled gh instead of a third-party action holding contents: write. The tag
+        # push brings no release, so it is created (named after the tag) unless it exists;
+        # --clobber keeps a re-run idempotent.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release view "${TAG}" >/dev/null 2>&1 \
+            || gh release create "${TAG}" --verify-tag --title "${TAG}" --notes ''
+          gh release upload "${TAG}" --clobber \
+            _artifacts/rpm/pkgs/*.rpm _artifacts/deb-*/*.deb
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v5
         with:
           path: site/
+
+  # A job of its own: deploy-pages finds the site in the run's artifact list,
+  # which can lag the upload, and a failed deploy re-runs alone.
+  pages:
+    name: pages
+    needs: publish
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Configure Pages
+        uses: actions/configure-pages@v6
+        with:
+          enablement: true
 
       - name: Deploy to GitHub Pages
         id: deployment

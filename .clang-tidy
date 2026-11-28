@@ -8,24 +8,34 @@ SystemHeaders: false
 WarningsAsErrors: '*'
 FormatStyle: file
 
+# C interfaces use adjacent offsets and lengths, and packet and IPFIX formats use fixed field offsets and masks.
+# C comparison and logical operators produce int values, and C names are short (p, n, fd).
+# Every CHECK of a test counts as a branch, and the BPF packet parser is a single pass.
+# The Annex K replacements suggested for bounded library calls are unavailable on glibc.
 Checks: >
   -*,
   bugprone-*,
   cert-*,
   clang-analyzer-*,
+  cppcoreguidelines-*,
   misc-*,
+  modernize-*,
   performance-*,
   portability-*,
   readability-*,
   -bugprone-easily-swappable-parameters,
-  -bugprone-implicit-widening-of-multiplication-result,
   -clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling,
-  -readability-braces-around-statements,
+  -cppcoreguidelines-avoid-magic-numbers,
   -readability-function-cognitive-complexity,
   -readability-identifier-length,
   -readability-implicit-bool-conversion,
   -readability-magic-numbers
 
 CheckOptions:
+  # Constant products: the compiler diagnoses their overflow.
+  bugprone-implicit-widening-of-multiplication-result.IgnoreConstantIntExpr: true
+  # Masks and shift counts are literals: the signed operands left are worth a cast.
+  bugprone-signed-bitwise.IgnorePositiveIntegerLiterals: true
+  cppcoreguidelines-avoid-non-const-global-variables.AllowInternalLinkage: true
   # Kernel and glibc internals without an IWYU mapping to the public header.
   misc-include-cleaner.IgnoreHeaders: 'getopt\.h;bits/getopt_.*\.h;asm-generic/.*\.h;asm/.*\.h;bits/.*\.h'

@@ -12,7 +12,8 @@ separate network namespace.
 
 - One small C binary with libbpf as the only dependency; the BPF program is embedded.
 - Per interface, inbound and/or outbound; up to 64 interfaces and 8 collectors.
-- IPv4 and IPv6, including extension headers and fragments; ports of TCP, UDP, UDP-Lite, SCTP and DCCP.
+- IPv4 and IPv6, including extension headers and fragments; ports of TCP, UDP, UDP-Lite, SCTP
+  and DCCP.
 - VLAN-aware: 802.1Q and QinQ VLAN IDs are part of each flow and exported.
 - Works on any interface type: NICs, bonds, bridges, VLAN, VXLAN, WireGuard, mirror ports.
 - Counts what is on the wire: GRO/TSO and BIG TCP packets as their real segments, layer 3 bytes.
@@ -27,18 +28,19 @@ separate network namespace.
 | Distribution | Kernel | Build dependencies |
 |---|---|---|
 | Debian 13 (trixie) and later | 6.12 | `apt install make gcc clang libbpf-dev bpftool pkg-config` |
-| Fedora 44 and later | ≥ 6.12 | `dnf install make gcc clang libbpf-devel bpftool pkgconf-pkg-config` |
+| Fedora 45 and later | ≥ 7.2 | `dnf install make gcc clang libbpf-devel bpftool pkgconf-pkg-config` |
 | AlmaLinux 10 and later | 6.12 | `dnf install make gcc clang libbpf-devel bpftool pkgconf-pkg-config` (libbpf-devel is in CRB, enabled by default since 10.1) |
 
 In general: Linux ≥ 6.6 (tcx) with BTF (`CONFIG_DEBUG_INFO_BTF`, enabled by all of the
 distributions above) and libbpf ≥ 1.5. Building needs a C23 compiler (GCC ≥ 14 or clang ≥ 19),
-clang ≥ 19 for the BPF program, and bpftool. tcxflow runs as root, or with `CAP_BPF`, `CAP_NET_ADMIN`,
-`CAP_PERFMON` (the BPF program reads the packet's network header offset from the kernel) and,
-for `netns`, `CAP_SYS_ADMIN`.
+clang ≥ 19 for the BPF program, and bpftool. tcxflow runs as root, or with `CAP_BPF`,
+`CAP_NET_ADMIN`, `CAP_PERFMON` (the BPF program reads the packet's network header offset from
+the kernel) and, for `netns`, `CAP_SYS_ADMIN`.
 
-Tested with Debian 13 (GCC 14.2, clang 19, libbpf 1.5), AlmaLinux 10.2 (GCC 14.3, clang 21,
-libbpf 1.7) and Fedora 44 (GCC 16.2, clang 22, libbpf 1.6.3), built with GCC and with clang, on
-their kernels 6.12 and 7.2, and with Debian 13 on mainline Linux 6.6.
+Every release is built and unit-tested with GCC and with clang on Debian 13 (GCC 14.2, clang 19,
+libbpf 1.5), AlmaLinux 10.3 (GCC 14.4, clang 22, libbpf 1.7) and Fedora 45 (GCC 16.2, clang 23,
+libbpf 1.7). The BPF and end-to-end tests run in CI on Linux 7.0, and were run on the 6.12
+kernels of Debian 13 and AlmaLinux 10, on Fedora's 7.2, and with Debian 13 on mainline Linux 6.6.
 
 ## Installation
 
@@ -86,8 +88,8 @@ sudo systemctl enable --now tcxflow
 systemctl status tcxflow
 ```
 
-The unit (`tcxflow.service`) keeps only `CAP_BPF`, `CAP_NET_ADMIN`, `CAP_PERFMON` and `CAP_SYS_ADMIN`, sees
-the file system read-only and restarts tcxflow whenever it exits.
+The unit (`tcxflow.service`) keeps only `CAP_BPF`, `CAP_NET_ADMIN`, `CAP_PERFMON` and
+`CAP_SYS_ADMIN`, sees the file system read-only and restarts tcxflow whenever it exits.
 
 ## Configuration
 
@@ -158,7 +160,7 @@ a metered interface or the namespace that disappears, flow maps that cannot be d
 
 ```
 $ sudo tcxflow stats
-version            v1.2.0
+version            v1.2.1
 uptime             3h 12m 5s
 cpu                41.718 s (0.362% of one CPU), max RSS 14212 KiB
 tick               last 1873 us, max 9541 us
@@ -216,33 +218,12 @@ What it costs:
   that second, never to all cached flows. A hash table finds a flow, and lists in time order
   let the expiry stop at the first flow that is still running. With 1 million cached but quiet
   flows, tcxflow uses about 1% of one CPU, almost all of it in the kernel's walk of the
-  drained map (see Sizing); a full scan of the cache, as older designs do, cost 7%.
+  drained map (see [Sizing](#sizing)); a full scan of the cache, as older designs do, cost 7%.
 - **Memory** is allocated up front or reused: the BPF maps are preallocated, freed cache
   entries are reused, and the cache has a hard limit. tcxflow does not grow over time: in a
   40-minute run at 20,000 new flows per second (38 million flows exported), RSS stayed flat
   at 35 MiB after warm-up, with a constant number of file descriptors, and LeakSanitizer
   found nothing in a second instance metering the same traffic. Both counted every packet.
-
-### The end-to-end test
-
-`sudo make test-e2e` (`tests/e2e.sh`) builds a small routed network out of network
-namespaces, runs tcxflow in a management namespace with `netns` and two nfcapd collectors as
-IPFIX sinks, and checks the decoded records against traffic with known counts:
-
-- ICMP, UDP, IPv6 and router-originated traffic: exact packet and byte counts;
-- VLAN 300 and QinQ 400/500 on a trunk and on a VLAN interface: the right VLAN IDs;
-- a 50 MB TCP transfer: exactly the segments the kernel sent, retransmissions included;
-- a long flow: split by the active timeout into several records that add up exactly;
-- `tcxflow stats` and `tcxflow interfaces`; both collectors received the same records, field
-  by field; tcxflow stops with status 0;
-- a second tcxflow on the same control socket: it must refuse to start;
-- a collector that restarts: it must decode the first message it gets afterwards;
-- replacing a metered interface by one with the same name and index, and deleting the
-  namespace, under a running tcxflow: it must exit with status 1 both times.
-
-The namespaces get unique names, and tcxflow and its collectors run in their own, so the test
-is safe on a live host. Set `TCXFLOW=` to run another binary, for example a wrapper that starts
-tcxflow under valgrind.
 
 ### What is exported
 
@@ -251,20 +232,22 @@ Two IPFIX templates are used, 256 for IPv4 and 257 for IPv6. Each record contain
 - source and destination address and port
 - `icmpTypeCode`, `protocolIdentifier`, `ipClassOfService`, `tcpControlBits`
 - `ingressInterface`, `egressInterface`, `flowDirection`
-- `vlanId`, `dot1qCustomerVlanId` on ingress records, `postVlanId`,
-  `postDot1qCustomerVlanId` on egress records (see [Interface types and VLANs](#interface-types-and-vlans))
+- `vlanId`, `dot1qCustomerVlanId` on ingress records, `postVlanId`, `postDot1qCustomerVlanId`
+  on egress records (see [Interface types and VLANs](#interface-types-and-vlans))
 - `packetDeltaCount`, `octetDeltaCount`
 - `flowStartMilliseconds`, `flowEndMilliseconds`, `flowEndReason`
 
 Templates are repeated every 60 seconds (`template-refresh`) and every 20 messages, also while
-no flow ends; they never wait for `export-interval`. A collector that refused a message (it was down or restarted) gets them before
-that message is sent again, and one that missed a message before the next; the other
-collectors are not affected. tcxflow logs when a collector refuses or messages cannot be sent,
-and when it is reachable again. Messages are sized to fit the path MTU towards every collector
-(112 to 1400 bytes; 464 if it is unknown, for 512-byte packets as RFC 7011 asks), so exporting
-through a VPN or tunnel does not fragment them. Below 284 bytes the templates go in messages
-of their own. When many flows end at once and a socket buffer fills up, tcxflow waits for the
-collector up to 200 ms per second, and up to 5 seconds for the final export at shutdown.
+no flow ends; they never wait for `export-interval`. A collector that refused a message (it was
+down or restarted) gets them before that message is sent again, and one that missed a message
+before the next; the other collectors are not affected. tcxflow logs when a collector refuses or
+messages cannot be sent, and when it is reachable again.
+
+Messages are sized to fit the path MTU towards every collector (112 to 1400 bytes; 464 if it is
+unknown, for 512-byte packets as RFC 7011 asks), so exporting through a VPN or tunnel does not
+fragment them. Below 284 bytes the templates go in messages of their own. When many flows end at
+once and a socket buffer fills up, tcxflow waits for the collector up to 200 ms per second, and
+up to 5 seconds for the final export at shutdown.
 
 How the counting works:
 
@@ -320,8 +303,8 @@ counts depends on where it is attached:
 | WireGuard device (`wg0`) | the decrypted flows; the underlay NIC sees UDP 51820 |
 | Mirror or SPAN port | the mirrored traffic: use `NAME:in` and `ip link set NAME promisc on` |
 
-All of these are tested; VLAN, QinQ and the counts on a trunk are part of the end-to-end
-test.
+All of these are tested; VLAN, QinQ and the counts on a trunk are part of the
+[end-to-end test](#the-end-to-end-test).
 
 **VLANs.** The VLAN IDs are part of every flow, so the same addresses in two VLANs (tenants
 reusing one network) stay two flows.
@@ -378,13 +361,13 @@ What matters for flow accounting:
   ptrace access to that process, which the systemd unit does not grant (it lacks
   `CAP_SYS_PTRACE`). Give the namespace a name instead, with
   `ip netns attach dataplane <pid>`, and use `netns dataplane`.
-- **Interfaces and namespaces that disappear.** If an interface disappears (also when it is
-  replaced by one with the same name and index: the kernel detaches the BPF programs from the
-  old one), its programs are detached (`bpftool link detach`), or the namespace is deleted or
-  rebuilt, tcxflow exports what it has and exits with status 1, so it never keeps a deleted
-  namespace (and the interfaces in it) alive. systemd restarts it, and it
-  attaches again. If another unit creates the namespace, order tcxflow after it with
-  `systemctl edit tcxflow` (`After=` and `Requires=`).
+- **Interfaces and namespaces that disappear.** If a metered interface disappears or is
+  replaced (also by one with the same name and index: the kernel detaches the BPF programs from
+  the old one), if its programs are detached (`bpftool link detach`), or if the namespace is
+  deleted or rebuilt, tcxflow exports what it has and exits with status 1. It never keeps a
+  deleted namespace and its interfaces alive; systemd restarts it, and it attaches again. If
+  another unit creates the namespace, order tcxflow after it with `systemctl edit tcxflow`
+  (`After=` and `Requires=`).
 
 ## Sizing
 
@@ -397,10 +380,10 @@ What matters for flow accounting:
   your busiest second, with headroom.
 - **The flow cache** in userspace holds the flows until they end, at most `cache-flows` (8 ×
   `max-flows` by default; about 116 bytes each: 1 Mi flows and 116 MiB). Long quiet flows need
-  more of it than a busy second needs table slots, so the two are set apart. When it is full, for example during a
-  flood with spoofed source addresses, flows that are not cached yet are exported every
-  second with `flowEndReason` 5 (lack of resources) instead. Counts stay exact, but there
-  are more records. `tcxflow stats` shows them as `flows uncached`.
+  more of it than a busy second needs table slots, so the two are set apart. When it is full,
+  for example during a flood with spoofed source addresses, flows that are not cached yet are
+  exported every second with `flowEndReason` 5 (lack of resources) instead. Counts stay exact,
+  but there are more records. `tcxflow stats` shows them as `flows uncached`.
 
 ## Development
 
@@ -435,40 +418,63 @@ What matters for flow accounting:
 - `make SANITIZE=address` builds with ASan and UBSan.
 - `CFLAGS`, `CPPFLAGS` and `LDFLAGS` belong to the packager (`make CFLAGS="$RPM_OPT_FLAGS"`);
   the flags tcxflow needs are added separately, so they cannot be overridden by accident.
-- CI formats and lints with clang-format and clang-tidy 22 (`pipx install clang-format==22.1.8 clang-tidy==22.1.8`).
-- GitHub Actions (`.github/workflows/ci.yml`, Ubuntu 26.04 runners) runs `make check` and
-  `make docs` on Debian 13 (the oldest supported toolchain), builds and unit-tests with GCC and
-  clang on Debian 13, Fedora 44 and AlmaLinux 10, and runs the BPF and end-to-end tests on the
-  runner itself (Linux 7.0, GCC 15, clang 21, libbpf 1.6).
+- CI formats and lints with `pipx install clang-format==23.1.5 clang-tidy==23.1.4`; Fedora 45's
+  clang-format and clang-tidy 23.1.6 give the same results.
+- On a release tag, GitHub Actions (`.github/workflows/ci.yml`, Ubuntu 26.04 runners) runs
+  `make check` and `make docs` on Debian 13 (the oldest supported toolchain), builds and
+  unit-tests with GCC and clang on Debian 13, Fedora 45 and AlmaLinux 10, and runs the BPF and
+  end-to-end tests on the runner itself (Linux 7.0, GCC 15, clang 21, libbpf 1.6).
+
+### The end-to-end test
+
+`sudo make test-e2e` (`tests/e2e.sh`) builds a small routed network out of network
+namespaces, runs tcxflow in a management namespace with `netns` and two nfcapd collectors as
+IPFIX sinks, and checks the decoded records against traffic with known counts:
+
+- ICMP, UDP, IPv6 and router-originated traffic: exact packet and byte counts;
+- VLAN 300 and QinQ 400/500 on a trunk and on a VLAN interface: the right VLAN IDs;
+- a 50 MB TCP transfer: exactly the segments the kernel sent, retransmissions included;
+- a long flow: split by the active timeout into several records that add up exactly;
+- `tcxflow stats` and `tcxflow interfaces`; both collectors received the same records, field
+  by field; tcxflow stops with status 0;
+- a second tcxflow on the same control socket: it must refuse to start;
+- a collector that restarts: it must decode the first message it gets afterwards;
+- replacing a metered interface by one with the same name and index, and deleting the
+  namespace, under a running tcxflow: it must exit with status 1 both times.
+
+The namespaces get unique names, and tcxflow and its collectors run in their own, so the test
+is safe on a live host. Set `TCXFLOW=` to run another binary, for example a wrapper that starts
+tcxflow under valgrind.
 
 ### Releases and packages
 
-The version is in `src/util.h` (`TCXFLOW_VERSION`, for example `v1.2.0`, the same as the git
+The version is in `src/util.h` (`TCXFLOW_VERSION`, for example `v1.2.1`, the same as the git
 tag) and in `tcxflow.spec` (`Version`, without the `v`). To release, set both, commit, and push
-the tag, for example `v1.2.0`. Only such a tag starts `.github/workflows/release.yml`, which
+the tag, for example `v1.2.1`. Only such a tag starts `.github/workflows/release.yml`, which
 fails if the code is not at the version of the tag:
 
 - **ci**: all of `ci.yml`, including the BPF and end-to-end tests on the runner's kernel.
 - **rpm** (AlmaLinux 10) and **deb** (Debian 13): the package, with the distribution's compiler
   flags and the unit tests; it must install, report the version of the tag and be stripped.
   The rpm job signs the RPMs.
-- **publish**: signed APT and DNF repositories on GitHub Pages, with a page with the
-  installation commands, and the packages attached to the GitHub release.
+- **publish** and **pages**: signed APT and DNF repositories on GitHub Pages, with a page with
+  the installation commands, and the packages attached to the GitHub release, which is created
+  for the tag unless it exists.
 
 Signing needs the repository secret `GPG_PRIVATE_KEY` (the armored, unencrypted private key)
 and its public key in the owner's GitHub profile: the repository configs fetch it from
 `https://github.com/dnehring7.gpg`. The `github-pages` environment must allow deployments from
 the tags `v*` (Settings → Environments).
 
-The packages also build by hand. `debian/changelog` is written by the release workflow, so create one
+The packages also build by hand. The release workflow writes `debian/changelog`, so create one
 first:
 
 ```bash
-dch --create --package tcxflow --newversion 1.2.0 --distribution trixie 'Release 1.2.0'
-dpkg-buildpackage -us -uc -b            # ../tcxflow_1.2.0_amd64.deb
+dch --create --package tcxflow --newversion 1.2.1 --distribution trixie 'Release 1.2.1'
+dpkg-buildpackage -us -uc -b            # ../tcxflow_1.2.1_amd64.deb
 
-git archive --prefix=tcxflow-1.2.0/ -o tcxflow-1.2.0.tar.gz v1.2.0
-rpmbuild -ta tcxflow-1.2.0.tar.gz       # ~/rpmbuild/RPMS/x86_64/
+git archive --prefix=tcxflow-1.2.1/ -o tcxflow-1.2.1.tar.gz v1.2.1
+rpmbuild -ta tcxflow-1.2.1.tar.gz       # ~/rpmbuild/RPMS/x86_64/
 ```
 
 Source layout:
@@ -494,7 +500,7 @@ Source layout:
 | `tests/e2e.sh` | end-to-end test |
 | `debian/` | Debian package |
 | `tcxflow.spec` | RPM package |
-| `.github/workflows/ci.yml` | GitHub Actions: lint, builds and tests on every push |
+| `.github/workflows/ci.yml` | GitHub Actions: lint, builds and tests, the gate of every release |
 | `.github/workflows/release.yml` | release tags: packages, repositories, GitHub release |
 | `.github/copilot-instructions.md` | coding rules for AI assistants |
 

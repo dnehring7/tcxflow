@@ -95,8 +95,9 @@ static int add_collector(struct config *cfg, const char *value, char *err, size_
         (void)snprintf(err, errlen, "collector: invalid address \"%s\" (use host:port or [ipv6]:port)", value);
         return -1;
     }
-    if (set_string("collector", value, cfg->collectors[cfg->n_collectors], CONFIG_STRING_MAX, err, errlen))
+    if (set_string("collector", value, cfg->collectors[cfg->n_collectors], CONFIG_STRING_MAX, err, errlen)) {
         return -1;
+    }
     cfg->n_collectors++;
     return 0;
 }
@@ -122,30 +123,40 @@ int config_set(struct config *cfg, const char *key, const char *value, char *err
     bool known = false;
 
     // An option missing from config_options would work in the file but not on the command line.
-    for (int i = 0; i < CONFIG_N_OPTIONS && !known; i++)
+    for (int i = 0; i < CONFIG_N_OPTIONS && !known; i++) {
         known = !strcmp(key, config_options[i]);
+    }
     if (!known) {
         (void)snprintf(err, errlen, "unknown option \"%s\"", key);
         return -1;
     }
-    if (!strcmp(key, "interface"))
+    if (!strcmp(key, "interface")) {
         return add_interface(cfg, value, err, errlen);
-    if (!strcmp(key, "collector"))
+    }
+    if (!strcmp(key, "collector")) {
         return add_collector(cfg, value, err, errlen);
-    if (!strcmp(key, "inactive-timeout"))
+    }
+    if (!strcmp(key, "inactive-timeout")) {
         return set_number(key, value, 1, 86400, &cfg->inactive_timeout, err, errlen);
-    if (!strcmp(key, "active-timeout"))
+    }
+    if (!strcmp(key, "active-timeout")) {
         return set_number(key, value, 1, 604800, &cfg->active_timeout, err, errlen);
-    if (!strcmp(key, "max-flows"))
+    }
+    if (!strcmp(key, "max-flows")) {
         return set_number(key, value, 1024, 1UL << 24, &cfg->max_flows, err, errlen);
-    if (!strcmp(key, "cache-flows"))
+    }
+    if (!strcmp(key, "cache-flows")) {
         return set_number(key, value, 1024, 1UL << 27, &cfg->cache_flows, err, errlen);
-    if (!strcmp(key, "template-refresh"))
+    }
+    if (!strcmp(key, "template-refresh")) {
         return set_number(key, value, 1, 86400, &cfg->template_refresh, err, errlen);
-    if (!strcmp(key, "export-interval"))
+    }
+    if (!strcmp(key, "export-interval")) {
         return set_number(key, value, 0, 60, &cfg->export_interval, err, errlen);
-    if (!strcmp(key, "observation-domain"))
+    }
+    if (!strcmp(key, "observation-domain")) {
         return set_number(key, value, 0, UINT32_MAX, &cfg->observation_domain, err, errlen);
+    }
     if (!strcmp(key, "netns")) {
         if (strchr(value, '/') && value[0] != '/') {
             (void)snprintf(err, errlen, "netns must be a name or an absolute path");
@@ -169,12 +180,15 @@ static char *clean_line(char *line) {
     char *start = line;
     char *last = nullptr; // one past the last non-blank character
 
-    while (*start == ' ' || *start == '\t')
+    while (*start == ' ' || *start == '\t') {
         start++;
+    }
     last = start;
-    for (char *p = start; *p && *p != '#' && *p != '\r' && *p != '\n'; p++)
-        if (*p != ' ' && *p != '\t')
+    for (char *p = start; *p && *p != '#' && *p != '\r' && *p != '\n'; p++) {
+        if (*p != ' ' && *p != '\t') {
             last = p + 1;
+        }
+    }
     *last = '\0';
     return start;
 }
@@ -183,12 +197,15 @@ static char *clean_line(char *line) {
 static char *split_value(char *key) {
     char *p = key;
 
-    while (*p && *p != ' ' && *p != '\t' && *p != '=')
+    while (*p && *p != ' ' && *p != '\t' && *p != '=') {
         p++;
-    if (*p)
+    }
+    if (*p) {
         *p++ = '\0';
-    while (*p == ' ' || *p == '\t' || *p == '=')
+    }
+    while (*p == ' ' || *p == '\t' || *p == '=') {
         p++;
+    }
     return p;
 }
 
@@ -207,8 +224,9 @@ int config_read(struct config *cfg, FILE *fp, const char *name, char *err, size_
             return -1;
         }
         key = clean_line(line);
-        if (!*key)
+        if (!*key) {
             continue;
+        }
         value = split_value(key);
         if (!*value) {
             (void)snprintf(err, errlen, "%s:%d: %s needs a value", name, lineno, key);

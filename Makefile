@@ -194,7 +194,7 @@ test-all: test test-bpf test-e2e
 # ------------------------------------------------------------
 # Formatting and static analysis
 # ------------------------------------------------------------
-FORMAT_SRCS = $(wildcard src/*.c src/*.h tests/*.c tests/*.h)
+FORMAT_SRCS = $(wildcard src/*.c src/*.h tests/*.c tests/*.h tests/native/bpf/*.h)
 
 indent:
 	@if command -v $(CLANG_FORMAT) >/dev/null 2>&1; then \
@@ -236,19 +236,17 @@ lint:
 	@$(CLANG_TIDY) $< --quiet --checks=-clang-analyzer-unix.Malloc -- $(TCX_CPPFLAGS) $(CPPFLAGS) -std=gnu23
 	@touch $@
 
-# BPF maps and programs need external linkage for libbpf, and the kernel UAPI headers
-# have no include-what-you-use mapping: those two checks are off for the BPF program.
+# The BPF program with its own compiler flags, and as compiled into its native test.
 .lint/src/tcxflow.bpf.stamp: src/tcxflow.bpf.c src/flow.h .clang-tidy Makefile
 	@mkdir -p $(dir $@)
-	@$(CLANG_TIDY) $< --quiet --checks=-misc-use-internal-linkage,-misc-include-cleaner -- $(BPF_CFLAGS)
+	@$(CLANG_TIDY) $< --quiet -- $(BPF_CFLAGS)
 	@touch $@
 
-# The same for the BPF program compiled into its native test.
 .lint/tests/test_bpf_native.stamp: tests/test_bpf_native.c tests/native/bpf/bpf_helpers.h src/tcxflow.bpf.c \
                                    $(HEADERS) tests/test.h .clang-tidy Makefile
 	@mkdir -p $(dir $@)
-	@$(CLANG_TIDY) $< --quiet --checks=-misc-use-internal-linkage,-misc-include-cleaner -- \
-		-Itests/native $(TCX_CPPFLAGS) $(CPPFLAGS) -std=gnu23 -Wno-unknown-pragmas -Wno-unknown-attributes
+	@$(CLANG_TIDY) $< --quiet -- -Itests/native $(TCX_CPPFLAGS) $(CPPFLAGS) -std=gnu23 -Wno-unknown-pragmas \
+		-Wno-unknown-attributes
 	@touch $@
 
 check: check-indent lint

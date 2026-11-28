@@ -53,7 +53,7 @@ static int parse_config(struct config *cfg, const char *text, char *err, size_t 
     return rc;
 }
 
-static uint16_t get16(const uint8_t *p) { return (uint16_t)((p[0] << 8) | p[1]); }
+static uint16_t get16(const uint8_t *p) { return (uint16_t)(((unsigned)p[0] << 8) | p[1]); }
 
 static uint32_t get32(const uint8_t *p) { return ((uint32_t)get16(p) << 16) | get16(p + 2); }
 
@@ -99,10 +99,12 @@ static void capture([[maybe_unused]] void *ctx, const uint8_t *msg, size_t len) 
 /* Offset of the first set with @p set_id in message @p m, or 0. */
 static size_t find_set(int m, uint16_t set_id) {
     for (size_t off = IPFIX_HDR_LEN; off + 4 <= msg_len[m]; off += get16(msgs[m] + off + 2)) {
-        if (get16(msgs[m] + off) == set_id)
+        if (get16(msgs[m] + off) == set_id) {
             return off;
-        if (get16(msgs[m] + off + 2) < 4)
+        }
+        if (get16(msgs[m] + off + 2) < 4) {
             break;
+        }
     }
     return 0;
 }
@@ -110,7 +112,7 @@ static size_t find_set(int m, uint16_t set_id) {
 /* ------------------------------------------------------------------ */
 /* Configuration                                                      */
 
-static void test_config_defaults(void) {
+static void test_config_defaults() {
     struct config cfg;
 
     config_init(&cfg);
@@ -125,7 +127,7 @@ static void test_config_defaults(void) {
     CHECK_STR(cfg.socket, CONFIG_DEFAULT_SOCKET);
 }
 
-static void test_config_file(void) {
+static void test_config_file() {
     static const char text[] = "# tcxflow test configuration\n"
                                "\n"
                                "netns dataplane\n"
@@ -166,7 +168,7 @@ static void test_config_file(void) {
     CHECK_EQ(config_validate(&cfg, err, sizeof(err)), 0);
 }
 
-static void test_config_errors(void) {
+static void test_config_errors() {
     static const struct {
         const char *text;
         const char *message;
@@ -202,7 +204,7 @@ static void test_config_errors(void) {
 }
 
 /* The command line offers config_options: each must be implemented, and nothing else accepted. */
-static void test_config_options(void) {
+static void test_config_options() {
     struct config cfg;
     char err[256];
 
@@ -219,7 +221,7 @@ static void test_config_options(void) {
     CHECK_STR(err, "unknown option \"config\"");
 }
 
-static void test_config_long_line(void) {
+static void test_config_long_line() {
     char text[1024];
     struct config cfg;
     char err[256] = "";
@@ -231,7 +233,7 @@ static void test_config_long_line(void) {
     CHECK_CONTAINS(err, "line too long");
 }
 
-static void test_config_limits(void) {
+static void test_config_limits() {
     struct config cfg;
     char err[256];
     char value[32];
@@ -251,7 +253,7 @@ static void test_config_limits(void) {
     CHECK_CONTAINS(err, "too many collectors");
 }
 
-static void test_config_validate(void) {
+static void test_config_validate() {
     struct config cfg;
     char err[256];
 
@@ -268,7 +270,7 @@ static void test_config_validate(void) {
 /* ------------------------------------------------------------------ */
 /* Collector addresses                                                */
 
-static void test_collector_split(void) {
+static void test_collector_split() {
     static const struct {
         const char *spec, *host, *port;
     } good[] = {
@@ -276,8 +278,9 @@ static void test_collector_split(void) {
         {"[2001:db8::1]:9995", "2001:db8::1", "9995"}, {"[2001:db8::1]", "2001:db8::1", "4739"},
         {"2001:db8::1", "2001:db8::1", "4739"},        {"h:65535", "h", "65535"},
     };
-    static const char *const bad[] = {"",      "host:",        "host:0", "host:65536", "host:12a",
-                                      ":4739", "[2001:db8::1", "[]:1",   "[::1]x",     "[::1]:"};
+    static const char *const bad[] = {
+        "", "host:", "host:0", "host:65536", "host:12a", ":4739", "[2001:db8::1", "[]:1", "[::1]x", "[::1]:",
+    };
     char host[64];
     char port[8];
 
@@ -298,13 +301,17 @@ static void test_collector_split(void) {
 /* UDP socket bound to 127.0.0.1:port (0 = any free port); the port is stored back. */
 static int udp_listen(uint16_t *port) {
     struct sockaddr_in sa = {
-        .sin_family = AF_INET, .sin_port = htons(*port), .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+        .sin_family = AF_INET,
+        .sin_port = htons(*port),
+        .sin_addr.s_addr = htonl(INADDR_LOOPBACK),
+    };
     socklen_t len = sizeof(sa);
     const int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
 
     if (fd < 0 || bind(fd, (const struct sockaddr *)&sa, sizeof(sa)) || getsockname(fd, (struct sockaddr *)&sa, &len)) {
-        if (fd >= 0)
+        if (fd >= 0) {
             (void)close(fd);
+        }
         return -1;
     }
     *port = ntohs(sa.sin_port);
@@ -313,8 +320,9 @@ static int udp_listen(uint16_t *port) {
 
 /* collector_templates_fn: one template message, "T", for the tests. */
 static size_t test_templates([[maybe_unused]] void *ctx, unsigned index, uint8_t *buf, size_t len) {
-    if (index > 0 || len < 1)
+    if (index > 0 || len < 1) {
         return 0;
+    }
     buf[0] = 'T';
     return 1;
 }
@@ -325,15 +333,17 @@ static void recv_str(int rx, char *buf, size_t len) {
     ssize_t n = 0;
 
     buf[0] = '\0';
-    if (poll(&pfd, 1, 1000) != 1)
+    if (poll(&pfd, 1, 1000) != 1) {
         return;
+    }
     n = recv(rx, buf, len - 1, MSG_DONTWAIT);
-    if (n > 0)
+    if (n > 0) {
         buf[n] = '\0';
+    }
 }
 
 /* A collector that refused a message was down: it gets the templates, then the message again. */
-static void test_collector_export_after_refused(void) {
+static void test_collector_export_after_refused() {
     struct collector c = {.name = "test", .fd = -1};
     uint16_t port = 0;
     char spec[32];
@@ -342,14 +352,16 @@ static void test_collector_export_after_refused(void) {
     int rx = udp_listen(&port);
 
     CHECK(rx >= 0);
-    if (rx < 0)
+    if (rx < 0) {
         return;
+    }
     (void)close(rx); // nothing listens on the port now
     (void)snprintf(spec, sizeof(spec), "127.0.0.1:%u", port);
     c.fd = collector_open(spec, err, sizeof(err));
     CHECK(c.fd >= 0);
-    if (c.fd < 0)
+    if (c.fd < 0) {
         return;
+    }
     CHECK_EQ(collector_export(&c, "one", 3, test_templates, nullptr), 0); // the kernel answers port unreachable
     (void)usleep(20000);                                                  // the error is now pending on fd
     rx = udp_listen(&port);                                               // the collector is back
@@ -375,7 +387,7 @@ static void test_collector_export_after_refused(void) {
  * A message that could not be sent may have carried the templates: they precede the next one,
  * to this collector only. Another one that keeps refusing does not change what a healthy one gets.
  */
-static void test_collector_templates_after_failure(void) {
+static void test_collector_templates_after_failure() {
     struct collector bad = {.name = "bad", .fd = -1};
     struct collector good = {.name = "good", .fd = -1};
     struct collector gone = {.name = "gone", .fd = -1};
@@ -388,8 +400,9 @@ static void test_collector_templates_after_failure(void) {
     int tmp = udp_listen(&dead);
 
     CHECK(rx >= 0 && tmp >= 0);
-    if (rx < 0 || tmp < 0)
+    if (rx < 0 || tmp < 0) {
         return;
+    }
     (void)close(tmp);
     (void)snprintf(spec, sizeof(spec), "127.0.0.1:%u", port);
     good.fd = collector_open(spec, err, sizeof(err));
@@ -421,7 +434,7 @@ static void test_collector_templates_after_failure(void) {
 }
 
 /* A full send buffer is waited for until the deadline. Unix datagrams: UDP loopback never fills. */
-static void test_collector_waits_for_full_buffer(void) {
+static void test_collector_waits_for_full_buffer() {
     struct collector c = {.name = "slow", .fd = -1};
     int sv[2] = {-1, -1};
     uint64_t start = 0;
@@ -429,11 +442,12 @@ static void test_collector_waits_for_full_buffer(void) {
     int status = 0;
 
     CHECK_EQ(socketpair(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, sv), 0);
-    if (sv[0] < 0)
+    if (sv[0] < 0) {
         return;
+    }
     c.fd = sv[0];
-    while (send(sv[0], "fill", 4, MSG_DONTWAIT) == 4)
-        ;
+    while (send(sv[0], "fill", 4, MSG_DONTWAIT) == 4) {
+    }
     CHECK_EQ(errno, EAGAIN);
     CHECK_EQ(collector_export(&c, "now", 3, test_templates, nullptr), -1); // no deadline: no waiting
     CHECK_EQ(errno, EAGAIN);
@@ -450,8 +464,9 @@ static void test_collector_waits_for_full_buffer(void) {
         char buf[16];
 
         (void)usleep(50000);
-        while (poll(&pfd, 1, 500) == 1)
+        while (poll(&pfd, 1, 500) == 1) {
             (void)recv(sv[1], buf, sizeof(buf), MSG_DONTWAIT);
+        }
         _exit(0);
     }
     c.wait_until_ns = start + (2 * NSEC_PER_SEC);
@@ -505,7 +520,7 @@ static void expect_strs(int rx, const char *const *want, int n) {
  * A batch goes out as single messages would: the templates first when due, and after a refusal by
  * a restarted collector, the templates and the refused message again, then the rest.
  */
-static void test_collector_batch(void) {
+static void test_collector_batch() {
     static const char *const first[] = {"T", "0", "1", "2"};
     static const char *const second[] = {"3", "4"};
     static const char *const third[] = {"T", "6", "7", "8"};
@@ -519,8 +534,9 @@ static void test_collector_batch(void) {
     int rx = udp_listen(&port);
 
     CHECK(rx >= 0);
-    if (rx < 0)
+    if (rx < 0) {
         return;
+    }
     (void)snprintf(spec, sizeof(spec), "127.0.0.1:%u", port);
     c.fd = collector_open(spec, err, sizeof(err));
     CHECK(c.fd >= 0);
@@ -563,8 +579,9 @@ static void drain_all([[maybe_unused]] int sig) {
 
     while (n_drained < 64 && (n = recv(drain_fd, drained[n_drained], sizeof(drained[0]) - 1, MSG_DONTWAIT)) > 0) {
         drained[n_drained][n] = '\0';
-        if (n != 4) // "fill" is overwritten by the next one
+        if (n != 4) { // "fill" is overwritten by the next one
             n_drained++;
+        }
     }
     errno = saved;
 }
@@ -574,7 +591,7 @@ static void drain_all([[maybe_unused]] int sig) {
  * buffer cannot make all fit), the templates go first again, then every message arrives, once and
  * in order. No second process: the timer drains the buffer while the sender waits.
  */
-static void test_collector_batch_full_buffer(void) {
+static void test_collector_batch_full_buffer() {
     struct sigaction sa = {.sa_handler = drain_all}; // no SA_RESTART: poll() returns
     struct itimerval every_20ms = {.it_interval = {.tv_usec = 20000}, .it_value = {.tv_usec = 20000}};
     const struct itimerval off = {};
@@ -588,15 +605,17 @@ static void test_collector_batch_full_buffer(void) {
     int templates = 0;
 
     CHECK_EQ(socketpair(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, sv), 0);
-    if (sv[0] < 0)
+    if (sv[0] < 0) {
         return;
+    }
     c.fd = sv[0];
     drain_fd = sv[1];
     n_drained = 0;
-    while (send(sv[0], "fill", 4, MSG_DONTWAIT) == 4)
-        ;
-    for (int i = 0; i < 3; i++) // room for 3 messages
+    while (send(sv[0], "fill", 4, MSG_DONTWAIT) == 4) {
+    }
+    for (int i = 0; i < 3; i++) { // room for 3 messages
         CHECK_EQ(recv(sv[1], buf, sizeof(buf), MSG_DONTWAIT), 4);
+    }
     CHECK_EQ(sigaction(SIGALRM, &sa, nullptr), 0);
     CHECK_EQ(setitimer(ITIMER_REAL, &every_20ms, nullptr), 0);
     c.wait_until_ns = clock_ns(CLOCK_MONOTONIC) + (2 * NSEC_PER_SEC);
@@ -609,10 +628,11 @@ static void test_collector_batch_full_buffer(void) {
     CHECK_EQ(c.sent, BATCH_N);
     CHECK_EQ(c.errors, 0);
     for (int i = 0; i < n_drained; i++) {
-        if (!strcmp(drained[i], "T"))
+        if (!strcmp(drained[i], "T")) {
             templates++;
-        else
+        } else {
             CHECK_EQ(strtoul(drained[i], nullptr, 10), next++);
+        }
     }
     CHECK_EQ(next, BATCH_N);
     CHECK(templates >= 1);
@@ -655,7 +675,7 @@ static int expect_queued(int rx, int first, int n) {
  * counted the later ones: they carry its sequence number. Both template layouts; at the start,
  * after a short batch and after a refusal; a second collector gets the queue unchanged.
  */
-static void test_collector_template_seq(void) {
+static void test_collector_template_seq() {
     const struct flow_key key = make_key(4, 17, 1, 2);
     const struct ipfix_record rec = {.key = &key, .packets = 1, .bytes = 100};
     const size_t limits[] = {IPFIX_MSG_MAX, IPFIX_MSG_MIN};
@@ -675,8 +695,9 @@ static void test_collector_template_seq(void) {
         ipfix_init(&x, 7, TPL_REFRESH_NS, 0, capture, nullptr);
         ipfix_set_max_len(&x, limits[l]);
         n_msgs = 0;
-        for (int i = 0; i < records[l]; i++)
+        for (int i = 0; i < records[l]; i++) {
             ipfix_add(&x, &rec, 0, 1); // export time 1: recovery templates (0) differ from queued ones
+        }
         ipfix_flush(&x, 1);
         CHECK(n_msgs >= 5 && n_msgs <= MAX_MSGS);
         n = (unsigned)n_msgs;
@@ -711,7 +732,7 @@ static void test_collector_template_seq(void) {
 }
 
 /* The path MTU of a connected collector socket is known, less the IPv4 or IPv6 and UDP headers. */
-static void test_collector_max_message(void) {
+static void test_collector_max_message() {
     const char *const specs[] = {"127.0.0.1:9", "[::1]:9"};
     const size_t hdrs[] = {28, 48};
     char err[256];
@@ -734,7 +755,7 @@ static void test_collector_max_message(void) {
 }
 
 /* One owner per control socket; a stale socket is replaced, anything else is left alone. */
-static void test_control_lock(void) {
+static void test_control_lock() {
     char dir[] = "/tmp/tcxflow-test.XXXXXX";
     char sock[64];
     char file[64];
@@ -758,8 +779,9 @@ static void test_control_lock(void) {
     CHECK(fd2 >= 0);
     fp = fopen(file, "we");
     CHECK(fp != nullptr);
-    if (fp)
+    if (fp) {
         (void)fclose(fp);
+    }
     CHECK_EQ(control_listen(file, &lock1), -1);
     CHECK_EQ(errno, EEXIST);
     CHECK_EQ(access(file, F_OK), 0); // not deleted
@@ -783,8 +805,9 @@ static int unix_listen(const char *path) {
 
     (void)snprintf(sa.sun_path, sizeof(sa.sun_path), "%s", path);
     if (fd < 0 || bind(fd, (const struct sockaddr *)&sa, sizeof(sa)) || listen(fd, 1)) {
-        if (fd >= 0)
+        if (fd >= 0) {
             (void)close(fd);
+        }
         return -1;
     }
     return fd;
@@ -794,7 +817,7 @@ static int unix_listen(const char *path) {
  * The socket of another program at the configured path is in use, not stale: tcxflow must not
  * take it over. And whatever answers there without a reply is no tcxflow.
  */
-static void test_control_foreign_socket(void) {
+static void test_control_foreign_socket() {
     char dir[] = "/tmp/tcxflow-test.XXXXXX";
     char sock[64];
     char lock[72];
@@ -810,15 +833,17 @@ static void test_control_foreign_socket(void) {
     other = unix_listen(sock);
     CHECK(other >= 0);
     if (other < 0) {
-        if (out)
+        if (out) {
             (void)fclose(out);
+        }
         return;
     }
     CHECK_EQ(control_listen(sock, &lock_fd), -1);
     CHECK_EQ(errno, EADDRINUSE);
     peer = accept(other, nullptr, nullptr); // the connection tcxflow probed with
-    if (peer >= 0)
+    if (peer >= 0) {
         (void)close(peer);
+    }
     // The other program's socket still works: it accepts the request and closes without a reply.
     if (fork() == 0) {
         _exit(control_request(sock, "stats", out) == -1 && errno == ENODATA ? 0 : 1);
@@ -838,8 +863,9 @@ static void test_control_foreign_socket(void) {
         CHECK_EQ(WIFEXITED(status) ? WEXITSTATUS(status) : -1, 0); // empty reply: ENODATA
     }
     (void)close(other);
-    if (out)
+    if (out) {
         (void)fclose(out);
+    }
     (void)unlink(sock);
     (void)unlink(lock);
     CHECK_EQ(rmdir(dir), 0);
@@ -857,7 +883,7 @@ static int unix_connect(const struct sockaddr_un *sa) {
 }
 
 /* The command arrives; a silent client costs the daemon 200 ms at most; a reply never blocks. */
-static void test_control_accept(void) {
+static void test_control_accept() {
     char dir[] = "/tmp/tcxflow-test.XXXXXX";
     char sock[64];
     char lock[72];
@@ -875,24 +901,27 @@ static void test_control_accept(void) {
     (void)snprintf(sa.sun_path, sizeof(sa.sun_path), "%s", sock);
     lfd = control_listen(sock, &lock_fd);
     CHECK(lfd >= 0);
-    if (lfd < 0)
+    if (lfd < 0) {
         return;
+    }
     cl = unix_connect(&sa);
     CHECK(cl >= 0 && write(cl, "stats\n", 6) == 6);
     fd = control_accept(lfd, cmd, sizeof(cmd));
     CHECK(fd >= 0);
     CHECK_STR(cmd, "stats");
     if (fd >= 0) { // the client does not read: the reply is cut off
+        const int fl = fcntl(fd, F_GETFL);
         char buf[4096] = {};
 
-        CHECK(fcntl(fd, F_GETFL) & O_NONBLOCK);
-        while (write(fd, buf, sizeof(buf)) > 0)
-            ;
+        CHECK(fl >= 0 && ((unsigned)fl & O_NONBLOCK));
+        while (write(fd, buf, sizeof(buf)) > 0) {
+        }
         CHECK_EQ(errno, EAGAIN);
         (void)close(fd);
     }
-    if (cl >= 0)
+    if (cl >= 0) {
         (void)close(cl);
+    }
     cl = unix_connect(&sa);
     CHECK(cl >= 0);
     start = clock_ns(CLOCK_MONOTONIC);
@@ -900,10 +929,12 @@ static void test_control_accept(void) {
     CHECK(fd >= 0);
     CHECK_STR(cmd, "");
     CHECK(clock_ns(CLOCK_MONOTONIC) - start < NSEC_PER_SEC);
-    if (fd >= 0)
+    if (fd >= 0) {
         (void)close(fd);
-    if (cl >= 0)
+    }
+    if (cl >= 0) {
         (void)close(cl);
+    }
     (void)close(lfd);
     (void)close(lock_fd);
     (void)unlink(sock);
@@ -912,7 +943,7 @@ static void test_control_accept(void) {
 }
 
 /* /proc/net/vlan/config: VLAN ID and lower interface by name; header lines are skipped. */
-static void test_vlan_parse(void) {
+static void test_vlan_parse() {
     static const char listing[] = "VLAN Dev name\t | VLAN ID\n"
                                   "Name-Type: VLAN_NAME_TYPE_RAW_PLUS_VID_NO_PAD\n"
                                   "eth0.100       | 100  | eth0\n"
@@ -942,19 +973,21 @@ static void test_vlan_parse(void) {
 /* ------------------------------------------------------------------ */
 /* IPFIX encoder                                                      */
 
-static void test_ipfix_message_layout(void) {
+static void test_ipfix_message_layout() {
     struct ipfix_exporter x;
     const struct flow_key key = make_key(4, FLOW_PROTO_TCP, 40000, 443);
-    const struct ipfix_record rec = {.key = &key,
-                                     .start_ms = 1760000000123ULL,
-                                     .end_ms = 1760000004567ULL,
-                                     .packets = 12,
-                                     .bytes = 3456,
-                                     .tos = 0x2a,
-                                     .tcp_flags = 0xe1b,
-                                     .vlan = 100,
-                                     .vlan_inner = 200,
-                                     .end_reason = IPFIX_END_IDLE};
+    const struct ipfix_record rec = {
+        .key = &key,
+        .start_ms = 1760000000123ULL,
+        .end_ms = 1760000004567ULL,
+        .packets = 12,
+        .bytes = 3456,
+        .tos = 0x2a,
+        .tcp_flags = 0xe1b,
+        .vlan = 100,
+        .vlan_inner = 200,
+        .end_reason = IPFIX_END_IDLE,
+    };
     const uint8_t *m = nullptr;
     const uint8_t *d = nullptr;
     size_t tpl = 0;
@@ -983,8 +1016,8 @@ static void test_ipfix_message_layout(void) {
     CHECK_EQ(get16(m + tpl + 6), 20);
     CHECK_EQ(get16(m + tpl + 8), 8); // sourceIPv4Address
     CHECK_EQ(get16(m + tpl + 10), 4);
-    CHECK_EQ(get16(m + tpl + 8 + (10 * 4)), 58);  // vlanId
-    CHECK_EQ(get16(m + tpl + 8 + (13 * 4)), 255); // postDot1qCustomerVlanId
+    CHECK_EQ(get16(m + (tpl + 8 + (10 * 4))), 58);  // vlanId
+    CHECK_EQ(get16(m + (tpl + 8 + (13 * 4))), 255); // postDot1qCustomerVlanId
     CHECK_EQ(get16(m + tpl + 4 + 84), IPFIX_TPL_V6);
     CHECK_EQ(get16(m + tpl + 4 + 84 + 4), 27); // sourceIPv6Address
     CHECK_EQ(get16(m + tpl + 4 + 84 + 6), 16);
@@ -1020,7 +1053,7 @@ static void test_ipfix_message_layout(void) {
 }
 
 /* An ingress record carries its VLANs in vlanId and dot1qCustomerVlanId. */
-static void test_ipfix_vlan_ingress(void) {
+static void test_ipfix_vlan_ingress() {
     struct ipfix_exporter x;
     struct flow_key key = make_key(4, 17, 1, 2);
     const struct ipfix_record rec = {.key = &key, .packets = 1, .vlan = 300, .vlan_inner = 7};
@@ -1042,7 +1075,7 @@ static void test_ipfix_vlan_ingress(void) {
     CHECK_EQ(d[34], FLOW_DIR_IN);
 }
 
-static void test_ipfix_icmp_and_ipv6(void) {
+static void test_ipfix_icmp_and_ipv6() {
     struct ipfix_exporter x;
     const struct flow_key icmp = make_key(4, FLOW_PROTO_ICMP, 0, 0x0800); // echo request
     const struct flow_key v6 = make_key(6, FLOW_PROTO_ICMPV6, 0, 0x8100); // ICMPv6 echo request
@@ -1081,7 +1114,7 @@ static void test_ipfix_icmp_and_ipv6(void) {
 }
 
 /* The message limit follows the path MTU, within IPFIX_MSG_MIN..IPFIX_MSG_MAX. */
-static void test_ipfix_max_len(void) {
+static void test_ipfix_max_len() {
     struct ipfix_exporter x;
     const struct flow_key key = make_key(4, 17, 1, 2);
     const struct ipfix_record rec = {.key = &key, .packets = 1, .bytes = 100};
@@ -1089,12 +1122,14 @@ static void test_ipfix_max_len(void) {
     ipfix_init(&x, 1, TPL_REFRESH_NS, 0, capture, nullptr);
     n_msgs = 0;
     ipfix_set_max_len(&x, 300);
-    for (int i = 0; i < 30; i++)
+    for (int i = 0; i < 30; i++) {
         ipfix_add(&x, &rec, 0, 0);
+    }
     ipfix_flush(&x, 0);
     CHECK(n_msgs >= 3);
-    for (int i = 0; i < n_msgs && i < MAX_MSGS; i++)
+    for (int i = 0; i < n_msgs && i < MAX_MSGS; i++) {
         CHECK(msg_len[i] <= 300);
+    }
     ipfix_set_max_len(&x, 100);
     CHECK_EQ(x.max_len, IPFIX_MSG_MIN);
     ipfix_set_max_len(&x, 0); // unknown path MTU: 512-byte packets
@@ -1103,7 +1138,7 @@ static void test_ipfix_max_len(void) {
     CHECK_EQ(x.max_len, IPFIX_MSG_MAX);
 }
 
-static void test_ipfix_split_and_sequence(void) {
+static void test_ipfix_split_and_sequence() {
     struct ipfix_exporter x;
     const struct flow_key key = make_key(4, 17, 1, 2);
     const struct ipfix_record rec = {.key = &key, .packets = 1, .bytes = 100};
@@ -1111,8 +1146,9 @@ static void test_ipfix_split_and_sequence(void) {
 
     n_msgs = 0;
     ipfix_init(&x, 0, TPL_REFRESH_NS, 0, capture, nullptr);
-    for (int i = 0; i < 50; i++)
+    for (int i = 0; i < 50; i++) {
         ipfix_add(&x, &rec, 0, 1);
+    }
     ipfix_flush(&x, 1);
     CHECK(n_msgs >= 3);
     CHECK_EQ(x.n_records, 50);
@@ -1127,7 +1163,7 @@ static void test_ipfix_split_and_sequence(void) {
     CHECK_EQ(records, 50);
 }
 
-static void test_ipfix_template_refresh(void) {
+static void test_ipfix_template_refresh() {
     struct ipfix_exporter x;
     const struct flow_key key = make_key(4, 17, 1, 2);
     const struct ipfix_record rec = {.key = &key, .packets = 1, .bytes = 100};
@@ -1154,7 +1190,7 @@ static void test_ipfix_template_refresh(void) {
  * The templates keep their own deadline, shorter than export-interval here: on their own while no
  * flow ends, after the data waiting, and with the data they started a message with.
  */
-static void test_ipfix_refresh_idle(void) {
+static void test_ipfix_refresh_idle() {
     struct ipfix_exporter x;
     const struct flow_key key = make_key(4, 17, 1, 2);
     const struct ipfix_record rec = {.key = &key, .packets = 1, .bytes = 100};
@@ -1189,7 +1225,7 @@ static void test_ipfix_refresh_idle(void) {
 }
 
 /* A partly filled message is sent once it is export-interval old, also when ticks were skipped. */
-static void test_ipfix_tick_wait(void) {
+static void test_ipfix_tick_wait() {
     struct ipfix_exporter x;
     const struct flow_key key = make_key(4, 17, 1, 2);
     const struct ipfix_record rec = {.key = &key, .packets = 1};
@@ -1199,8 +1235,9 @@ static void test_ipfix_tick_wait(void) {
     ipfix_tick(&x, 0, 0); // the initial templates
     CHECK_EQ(n_msgs, 1);
     ipfix_add(&x, &rec, 1'200'000'000, 1); // in a tick that ran 200 ms late
-    for (uint64_t t = 1; t <= 10; t++)
+    for (uint64_t t = 1; t <= 10; t++) {
         ipfix_tick(&x, t * NSEC_PER_SEC, (uint32_t)t);
+    }
     CHECK_EQ(n_msgs, 1);
     ipfix_tick(&x, 11 * NSEC_PER_SEC, 11); // the 10th tick after it
     CHECK_EQ(n_msgs, 2);
@@ -1214,7 +1251,7 @@ static void test_ipfix_tick_wait(void) {
  * A path MTU too small for the templates and a record: the templates go in messages of their
  * own, one per template below 188 bytes, and every message fits. A full one is sent at once.
  */
-static void test_ipfix_small_pmtu(void) {
+static void test_ipfix_small_pmtu() {
     struct ipfix_exporter x;
     const struct flow_key k4 = make_key(4, 17, 1, 2);
     const struct flow_key k6 = make_key(6, 17, 1, 2);
@@ -1239,8 +1276,9 @@ static void test_ipfix_small_pmtu(void) {
             CHECK_EQ(find_set(i, IPFIX_SET_TEMPLATE) != 0, i < tpl_msgs); // templates first
         }
         CHECK_EQ(get16(msgs[0] + IPFIX_HDR_LEN + 4), IPFIX_TPL_V4);
-        if (tpl_msgs == 2)
+        if (tpl_msgs == 2) {
             CHECK_EQ(get16(msgs[1] + IPFIX_HDR_LEN + 4), IPFIX_TPL_V6);
+        }
         CHECK_EQ(get32(msgs[0] + 8), 0); // before any data record
         CHECK_EQ(x.n_records, 2);
     }
@@ -1250,7 +1288,7 @@ static void test_ipfix_small_pmtu(void) {
  * The path MTU shrinks while templates and mixed sets wait in a message: sent by a flush or by the
  * next record, they arrive in messages that fit, templates first, every record once and in order.
  */
-static void test_ipfix_shrunk_pmtu(void) {
+static void test_ipfix_shrunk_pmtu() {
     struct ipfix_exporter x;
     const struct flow_key k4 = make_key(4, 17, 1, 2);
     const struct flow_key k6 = make_key(6, 17, 1, 2);
@@ -1265,8 +1303,9 @@ static void test_ipfix_shrunk_pmtu(void) {
             const struct ipfix_record r = {.key = i % 3 ? &k4 : &k6, .packets = i}; // v4, v4, v6, ...
 
             ipfix_add(&x, &r, 0, 0);
-            if (i == 12)
+            if (i == 12) {
                 ipfix_set_max_len(&x, IPFIX_MSG_MIN);
+            }
         }
         CHECK_EQ(n_msgs != 0, by_add != 0); // the 13th record sent them
         ipfix_flush(&x, 0);
@@ -1280,8 +1319,9 @@ static void test_ipfix_shrunk_pmtu(void) {
                 const size_t rlen = id == IPFIX_TPL_V4 ? IPFIX_REC_V4 : IPFIX_REC_V6;
 
                 CHECK(id != IPFIX_SET_TEMPLATE || next == 1);
-                for (size_t r = off + 4; id != IPFIX_SET_TEMPLATE && r < off + get16(msgs[m] + off + 2); r += rlen)
+                for (size_t r = off + 4; id != IPFIX_SET_TEMPLATE && r < off + get16(msgs[m] + off + 2); r += rlen) {
                     CHECK_EQ(get64(msgs[m] + r + (id == IPFIX_TPL_V4 ? 35 : 59)), next++); // packets
+                }
             }
         }
         CHECK_EQ(next, n + 1);
@@ -1290,7 +1330,7 @@ static void test_ipfix_shrunk_pmtu(void) {
 }
 
 /* What a collector gets before the next message when it needs the templates. */
-static void test_ipfix_template_message(void) {
+static void test_ipfix_template_message() {
     struct ipfix_exporter x;
     uint8_t buf[512];
 
@@ -1336,13 +1376,25 @@ static const struct expire_policy policy = {
     .fin_ns = 2 * NSEC_PER_SEC,
 };
 
-static void test_cache_merge(void) {
+static void test_cache_merge() {
     struct flow_cache c;
     const struct flow_key key = make_key(4, FLOW_PROTO_TCP, 1000, 80);
     const struct flow_val first = {
-        .first_ns = 100, .last_ns = 200, .packets = 3, .bytes = 300, .tcp_flags = 0x02, .ecn = 0};
+        .first_ns = 100,
+        .last_ns = 200,
+        .packets = 3,
+        .bytes = 300,
+        .tcp_flags = 0x02,
+        .ecn = 0,
+    };
     const struct flow_val second = {
-        .first_ns = 1000, .last_ns = 1500, .packets = 2, .bytes = 80, .tcp_flags = 0x810, .ecn = 2};
+        .first_ns = 1000,
+        .last_ns = 1500,
+        .packets = 2,
+        .bytes = 80,
+        .tcp_flags = 0x810,
+        .ecn = 2,
+    };
 
     CHECK_EQ(cache_init(&c, 16, UINT32_MAX, &policy, collect, nullptr), 0);
     CHECK_EQ(cache_add(&c, &key, &first), 0);
@@ -1361,7 +1413,7 @@ static void test_cache_merge(void) {
     cache_destroy(&c);
 }
 
-static void test_cache_expire_reasons(void) {
+static void test_cache_expire_reasons() {
     struct flow_cache c;
     const uint64_t now = 1000 * NSEC_PER_SEC;
     const struct flow_key idle = make_key(4, 17, 1, 1);
@@ -1371,7 +1423,10 @@ static void test_cache_expire_reasons(void) {
     const struct flow_val v_idle = {.first_ns = now - (20 * NSEC_PER_SEC), .last_ns = now - (16 * NSEC_PER_SEC)};
     const struct flow_val v_active = {.first_ns = now - (61 * NSEC_PER_SEC), .last_ns = now};
     const struct flow_val v_fin = {
-        .first_ns = now - (5 * NSEC_PER_SEC), .last_ns = now - (3 * NSEC_PER_SEC), .tcp_flags = 0x11};
+        .first_ns = now - (5 * NSEC_PER_SEC),
+        .last_ns = now - (3 * NSEC_PER_SEC),
+        .tcp_flags = 0x11,
+    };
     const struct flow_val v_fresh = {.first_ns = now - NSEC_PER_SEC, .last_ns = now, .tcp_flags = 0x11};
     uint8_t reasons[5] = {};
 
@@ -1383,8 +1438,9 @@ static void test_cache_expire_reasons(void) {
 
     n_exported = 0;
     CHECK_EQ(cache_expire(&c, now, false), 3);
-    for (int i = 0; i < n_exported && i < MAX_EXPORTED; i++)
+    for (int i = 0; i < n_exported && i < MAX_EXPORTED; i++) {
         reasons[ntohs(exported[i].entry.key.sport)] = exported[i].reason;
+    }
     CHECK_EQ(reasons[1], IPFIX_END_IDLE);
     CHECK_EQ(reasons[2], IPFIX_END_ACTIVE);
     CHECK_EQ(reasons[3], IPFIX_END_DETECTED);
@@ -1398,7 +1454,7 @@ static void test_cache_expire_reasons(void) {
     cache_destroy(&c);
 }
 
-static void test_cache_growth_and_reuse(void) {
+static void test_cache_growth_and_reuse() {
     struct flow_cache c;
     const struct flow_val val = {.first_ns = 1, .last_ns = 1, .packets = 1, .bytes = 64};
     const uint32_t n = 200000;
@@ -1441,7 +1497,7 @@ static void check_chains_by_age(const struct flow_cache *c) {
     CHECK_EQ(n, c->count); // nothing lost on the way
 }
 
-static void test_cache_chain_order(void) {
+static void test_cache_chain_order() {
     struct flow_cache c;
     uint32_t count = 0;
     uint64_t t = 0;
@@ -1469,7 +1525,7 @@ static void test_cache_chain_order(void) {
     cache_destroy(&c);
 }
 
-static void test_cache_limit(void) {
+static void test_cache_limit() {
     struct flow_cache c;
     const struct flow_val val = {.first_ns = 1, .last_ns = 1, .packets = 1, .bytes = 64};
     const struct flow_key k1 = make_key(4, 17, 1, 1);
@@ -1505,7 +1561,7 @@ static uint32_t list_length(const struct flow_cache *c, const struct cache_list 
 
 /* The flow model of the randomized test: what a brute-force cache would hold. */
 static constexpr int MODEL_KEYS = 512;
-static struct {
+static struct model_flow {
     uint64_t first_ns;
     uint64_t last_ns;
     uint64_t packets;
@@ -1535,7 +1591,7 @@ static bool model_ended(int k, uint64_t now) {
             ((model[k].tcp_flags & 0x05U) && now - model[k].last_ns >= policy.fin_ns));
 }
 
-static void test_cache_matches_brute_force(void) {
+static void test_cache_matches_brute_force() {
     struct flow_cache c;
     uint64_t rnd = 0x2545f4914f6cdd1dULL;
 
@@ -1555,19 +1611,22 @@ static void test_cache_matches_brute_force(void) {
             rnd ^= rnd << 17;
             k = (uint16_t)(rnd % MODEL_KEYS);
             v.tcp_flags = 0x10U; // ACK; now and then FIN or RST
-            if ((rnd >> 20) % 50 == 0)
+            if ((rnd >> 20) % 50 == 0) {
                 v.tcp_flags = 0x01U;
-            else if ((rnd >> 30) % 80 == 0)
+            } else if ((rnd >> 30) % 80 == 0) {
                 v.tcp_flags = 0x04U;
+            }
             key = make_key(4, FLOW_PROTO_TCP, k, 80);
             split = model_ended(k, now); // the record ended before this packet: a new one starts
             model_exported[k] = false;
             CHECK_EQ(cache_add(&c, &key, &v), 0);
             CHECK_EQ(model_exported[k], split);
-            if (split)
+            if (split) {
                 model[k].cached = false;
-            if (!model[k].cached)
-                model[k] = (__typeof__(model[0])){.cached = true, .first_ns = now};
+            }
+            if (!model[k].cached) {
+                model[k] = (struct model_flow){.cached = true, .first_ns = now};
+            }
             model[k].last_ns = now;
             model[k].tcp_flags |= v.tcp_flags;
             model[k].packets++;
@@ -1578,13 +1637,15 @@ static void test_cache_matches_brute_force(void) {
             const bool ended = model_ended(k, now);
 
             CHECK_EQ(model_exported[k], ended);
-            if (ended)
+            if (ended) {
                 model[k].cached = false;
+            }
         }
         CHECK_EQ(list_length(&c, &c.idle, false) + list_length(&c, &c.fin, false), c.count);
         CHECK_EQ(list_length(&c, &c.age, true), c.count);
-        if (test_errors)
+        if (test_errors) {
             break; // one detailed failure is enough
+        }
     }
     cache_destroy(&c);
 }
@@ -1594,7 +1655,7 @@ static void test_cache_matches_brute_force(void) {
  * whose timeout has passed can wait behind a younger one of the same interval, but never longer
  * than that interval: by then the younger one has expired as well.
  */
-static void test_cache_expiry_delay_bounded(void) {
+static void test_cache_expiry_delay_bounded() {
     struct flow_cache c;
     const struct flow_key young = make_key(4, 17, 1, 9);
     const struct flow_key old = make_key(4, 17, 2, 9);
@@ -1615,7 +1676,7 @@ static void test_cache_expiry_delay_bounded(void) {
 }
 
 /* Packets after a gap longer than the inactive timeout start a new record, expiry run or not. */
-static void test_cache_idle_gap(void) {
+static void test_cache_idle_gap() {
     struct flow_cache c;
     const struct flow_key k = make_key(4, 17, 1, 2);
     const struct flow_val a = {.first_ns = 100000000, .last_ns = 100000000, .packets = 1};
@@ -1640,7 +1701,7 @@ static void test_cache_idle_gap(void) {
 }
 
 /* A new connection on the same ports, more than 2 s after FIN: a new record. */
-static void test_cache_port_reuse(void) {
+static void test_cache_port_reuse() {
     struct flow_cache c;
     const struct flow_key k = make_key(4, FLOW_PROTO_TCP, 1000, 80);
     const struct flow_val fin = {.first_ns = NSEC_PER_SEC, .last_ns = NSEC_PER_SEC, .packets = 3, .tcp_flags = 0x11};
@@ -1660,7 +1721,7 @@ static void test_cache_port_reuse(void) {
 }
 
 /* stop() drains both maps; the newer interval may come first: the record still starts at the older. */
-static void test_cache_older_interval_later(void) {
+static void test_cache_older_interval_later() {
     struct flow_cache c;
     const struct flow_key k = make_key(4, 17, 1, 2);
     const struct flow_val newer = {.first_ns = 2 * NSEC_PER_SEC, .last_ns = 3 * NSEC_PER_SEC, .packets = 1, .ecn = 1};
@@ -1683,7 +1744,7 @@ static void test_cache_older_interval_later(void) {
  * A map that collected for 10 s (tcxflow stalled) comes in hash order: its batch is sorted, so a
  * flow that ended does not wait behind a younger one.
  */
-static void test_cache_delayed_interval(void) {
+static void test_cache_delayed_interval() {
     struct flow_cache c;
     const struct flow_key young = make_key(4, 17, 1, 2);
     const struct flow_key old = make_key(4, 17, 3, 4);
@@ -1692,7 +1753,10 @@ static void test_cache_delayed_interval(void) {
     const struct flow_val b = {.first_ns = 100000000, .last_ns = 100000000};
     const struct flow_val m = {.first_ns = 5 * NSEC_PER_SEC, .last_ns = 5 * NSEC_PER_SEC, .tcp_flags = 0x01};
     const struct expire_policy p = {
-        .inactive_ns = 2 * NSEC_PER_SEC, .active_ns = 100 * NSEC_PER_SEC, .fin_ns = NSEC_PER_SEC};
+        .inactive_ns = 2 * NSEC_PER_SEC,
+        .active_ns = 100 * NSEC_PER_SEC,
+        .fin_ns = NSEC_PER_SEC,
+    };
     uint32_t count = 0;
 
     CHECK_EQ(cache_init(&c, 16, 16, &p, count_only, &count), 0);
@@ -1710,7 +1774,7 @@ static void test_cache_delayed_interval(void) {
 }
 
 /* The memory the cache holds, used or not. */
-static void test_cache_memory(void) {
+static void test_cache_memory() {
     struct flow_cache c;
     const struct flow_val val = {.first_ns = 1, .last_ns = 1, .packets = 1};
     const struct flow_key k = make_key(4, 17, 1, 1);
@@ -1723,7 +1787,7 @@ static void test_cache_memory(void) {
 }
 
 /* A cache whose initialisation failed is empty and usable: stop() still drains into it. */
-static void test_cache_init_failed(void) {
+static void test_cache_init_failed() {
     struct flow_cache c;
     const struct flow_val val = {.first_ns = 1, .last_ns = 1, .packets = 1};
     const struct flow_key k = make_key(4, 17, 1, 1);
@@ -1741,7 +1805,7 @@ static void test_cache_init_failed(void) {
 /* Interfaces                                                         */
 
 /* Colliding slots are probed past, an ifindex is unique, the table is bounded. */
-static void test_iface_table(void) {
+static void test_iface_table() {
     static struct iface_table t;
     const struct iface_config cfg = {.name = "eth0", .dir = {true, false}};
     struct flow_key k = {.dir = FLOW_DIR_IN, .in_if = 1};
@@ -1757,14 +1821,15 @@ static void test_iface_table(void) {
     CHECK(iface_of_flow(&t, &k) == nullptr); // egress: the outgoing interface counts
     CHECK_EQ(iface_add(&t, &cfg, 1, &b), (unsigned long long)-EEXIST);
     CHECK(b == a);
-    for (unsigned i = 2; t.n < CONFIG_MAX_IFACES; i++)
+    for (unsigned i = 2; t.n < CONFIG_MAX_IFACES; i++) {
         CHECK_EQ(iface_add(&t, &cfg, 1000 + i, &b), 0);
+    }
     CHECK_EQ(iface_add(&t, &cfg, 5000, &b), (unsigned long long)-ENOSPC);
     CHECK_STR(iface_dir_name(&cfg), "in");
 }
 
 /* VLAN interface IDs first, then the tags in the packet; two levels at most. */
-static void test_iface_vlans(void) {
+static void test_iface_vlans() {
     struct iface_state s = {.vlan = 100};
     const struct flow_key k = {.vlan = 200, .vlan_inner = 300};
     uint16_t outer = 0;
@@ -1789,7 +1854,7 @@ static void test_iface_vlans(void) {
     CHECK_STR(buf, "-");
 }
 
-int main(void) {
+int main() {
     RUN_TEST(test_config_defaults);
     RUN_TEST(test_config_file);
     RUN_TEST(test_config_errors);

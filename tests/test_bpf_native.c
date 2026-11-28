@@ -36,9 +36,9 @@ static struct {
 } slot[MAP_SLOTS];
 static int n_slots;
 static __u64 clock_now;
-static __u64 *race_ptr; // the timestamp another CPU changes ...
-static __u64 race_val;  // ... to this value, once
-static int race_insert; // another CPU inserts the flow just before the program
+static const __u64 *race_ptr; // the timestamp another CPU changes ...
+static __u64 race_val;        // ... to this value, once
+static int race_insert;       // another CPU inserts the flow just before the program
 static __u64 race_first;
 
 static __u64 cas(__u64 *ptr, __u64 old, __u64 val) {
@@ -54,26 +54,32 @@ void *bpf_cast_to_kern_ctx([[maybe_unused]] void *obj) { return &kctx; }
 long bpf_skb_load_bytes(const void *skb, __u32 offset, void *to, __u32 len) {
     const struct __sk_buff *s = skb;
 
-    if (offset > s->len || len > s->len - offset)
+    if (offset > s->len || len > s->len - offset) {
         return -1;
+    }
     memcpy(to, packet + offset, len);
     return 0;
 }
 
 void *bpf_map_lookup_elem(void *map, const void *key) {
-    if (map == &active)
+    if (map == &active) {
         return &flows0;
-    if (map == &stats)
+    }
+    if (map == &stats) {
         return &counters;
-    for (int i = 0; i < n_slots; i++)
-        if (!memcmp(&slot[i].key, key, sizeof(slot[i].key)))
+    }
+    for (int i = 0; i < n_slots; i++) {
+        if (!memcmp(&slot[i].key, key, sizeof(slot[i].key))) {
             return &slot[i].val;
+        }
+    }
     return nullptr;
 }
 
 long bpf_map_update_elem([[maybe_unused]] void *map, const void *key, const void *value, [[maybe_unused]] __u64 flags) {
-    if (n_slots == MAP_SLOTS)
+    if (n_slots == MAP_SLOTS) {
         return -1;
+    }
     memcpy(&slot[n_slots].key, key, sizeof(slot[n_slots].key));
     memcpy(&slot[n_slots].val, value, sizeof(slot[n_slots].val));
     if (race_insert) { // the other CPU won: its entry, with its clock reading, is in the map
@@ -87,7 +93,7 @@ long bpf_map_update_elem([[maybe_unused]] void *map, const void *key, const void
     return 0;
 }
 
-__u64 bpf_ktime_get_coarse_ns(void) { return clock_now; }
+__u64 bpf_ktime_get_coarse_ns() { return clock_now; }
 
 /* A fresh packet of len bytes: Ethernet header, protocol and GSO metadata. */
 static struct __sk_buff reset(uint16_t proto, uint32_t len, uint32_t gso_segs, uint32_t gso_size) {
@@ -102,7 +108,12 @@ static struct __sk_buff reset(uint16_t proto, uint32_t len, uint32_t gso_segs, u
     packet[12] = (uint8_t)(proto >> 8);
     packet[13] = (uint8_t)proto;
     return (struct __sk_buff){
-        .len = len, .protocol = htons(proto), .gso_segs = gso_segs, .gso_size = gso_size, .ifindex = 1};
+        .len = len,
+        .protocol = htons(proto),
+        .gso_segs = gso_segs,
+        .gso_size = gso_size,
+        .ifindex = 1,
+    };
 }
 
 static void put16(uint32_t off, uint32_t v) {
@@ -138,7 +149,7 @@ static void tcp(uint32_t off) {
  * Linux puts a Jumbo Payload header on IPv6 BIG TCP super-packets and removes it before
  * segmentation: the segments on the wire are 8 bytes shorter each.
  */
-static void test_ipv6_big_tcp_jumbo_header(void) {
+static void test_ipv6_big_tcp_jumbo_header() {
     const uint32_t payload = 100000;
     const uint32_t len = 14 + 40 + 8 + 20 + payload;
 
@@ -157,7 +168,7 @@ static void test_ipv6_big_tcp_jumbo_header(void) {
 }
 
 /* BIG TCP without that header (newer kernels), and IPv4: the length comes from the packet. */
-static void test_big_tcp_without_length(void) {
+static void test_big_tcp_without_length() {
     const uint32_t payload = 100000;
     struct __sk_buff skb = reset(ETH_P_IPV6, 14 + 40 + 20 + payload, 0, 1000);
 
@@ -180,7 +191,7 @@ static void test_big_tcp_without_length(void) {
 }
 
 /* A jumbogram without GSO (RFC 2675) is one packet on the wire, Hop-by-Hop header included. */
-static void test_ipv6_jumbogram(void) {
+static void test_ipv6_jumbogram() {
     const uint32_t payload = 70000;
     struct __sk_buff skb = reset(ETH_P_IPV6, 14 + 40 + 8 + 8 + payload, 0, 0);
 
@@ -196,7 +207,7 @@ static void test_ipv6_jumbogram(void) {
 }
 
 /* Jumbo lengths up to 65535, or beyond the packet: malformed. */
-static void test_ipv6_jumbo_invalid(void) {
+static void test_ipv6_jumbo_invalid() {
     static const uint32_t lens[] = {65535, 8 + 8 + 70000 + 1};
 
     for (size_t i = 0; i < sizeof(lens) / sizeof(lens[0]); i++) {
@@ -210,7 +221,7 @@ static void test_ipv6_jumbo_invalid(void) {
 }
 
 /* An IPv4 UDP packet at 14, payload 8. */
-static struct __sk_buff udp4(void) {
+static struct __sk_buff udp4() {
     const struct __sk_buff skb = reset(ETH_P_IP, 14 + 20 + 8, 0, 0);
 
     packet[14] = 0x45;
@@ -224,7 +235,7 @@ static struct __sk_buff udp4(void) {
  * Another CPU stores a timestamp between the program's read and its compare-and-swap: the
  * program tries again, and the latest time (last_ns) or the earliest (first_ns) wins.
  */
-static void test_timestamp_races(void) {
+static void test_timestamp_races() {
     struct __sk_buff skb = udp4();
 
     CHECK_EQ(tcxflow_ingress(&skb), TCX_NEXT); // the flow, at 1000
@@ -252,7 +263,7 @@ static void test_timestamp_races(void) {
     CHECK_EQ(slot[0].val.packets, 1);
 }
 
-int main(void) {
+int main() {
     RUN_TEST(test_ipv6_big_tcp_jumbo_header);
     RUN_TEST(test_big_tcp_without_length);
     RUN_TEST(test_ipv6_jumbogram);

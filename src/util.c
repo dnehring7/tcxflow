@@ -17,8 +17,7 @@ void log_msg(const char *fmt, ...) {
 
     (void)fputs("tcxflow: ", stderr);
     va_start(ap, fmt);
-    // clang-tidy 22 does not see C23's va_start (__builtin_c23_va_start) initialise ap.
-    (void)vfprintf(stderr, fmt, ap); // NOLINT(clang-analyzer-security.VAList)
+    (void)vfprintf(stderr, fmt, ap);
     va_end(ap);
     (void)fputc('\n', stderr);
 }

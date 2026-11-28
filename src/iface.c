@@ -23,8 +23,9 @@ static_assert((IFACE_MAP_SIZE & (IFACE_MAP_SIZE - 1)) == 0 && IFACE_MAP_SIZE >= 
 static struct iface_slot *slot_of(struct iface_table *t, unsigned ifindex) {
     unsigned h = ifindex & (IFACE_MAP_SIZE - 1);
 
-    while (t->map[h].s && t->map[h].ifindex != ifindex)
+    while (t->map[h].s && t->map[h].ifindex != ifindex) {
         h = (h + 1) & (IFACE_MAP_SIZE - 1);
+    }
     return &t->map[h];
 }
 
@@ -35,8 +36,9 @@ int iface_add(struct iface_table *t, const struct iface_config *cfg, unsigned if
         *s = slot->s;
         return -EEXIST;
     }
-    if (t->n == CONFIG_MAX_IFACES)
+    if (t->n == CONFIG_MAX_IFACES) {
         return -ENOSPC;
+    }
     *s = &t->ifs[t->n++];
     **s = (struct iface_state){.cfg = cfg, .ifindex = ifindex};
     *slot = (struct iface_slot){.ifindex = ifindex, .s = *s};
@@ -52,14 +54,18 @@ void iface_vlans(const struct iface_state *s, const struct flow_key *k, uint16_t
     uint16_t v[4];
     int n = 0;
 
-    if (s && s->vlan)
+    if (s && s->vlan) {
         v[n++] = s->vlan;
-    if (s && s->vlan_inner)
+    }
+    if (s && s->vlan_inner) {
         v[n++] = s->vlan_inner;
-    if (k->vlan)
+    }
+    if (k->vlan) {
         v[n++] = k->vlan;
-    if (k->vlan_inner)
+    }
+    if (k->vlan_inner) {
         v[n++] = k->vlan_inner;
+    }
     *outer = n > 0 ? v[0] : 0;
     *inner = n > 1 ? v[1] : 0;
 }
@@ -71,10 +77,11 @@ const char *iface_dir_name(const struct iface_config *cfg) {
 }
 
 void iface_format_vlan(const struct iface_state *s, char *buf, size_t len) {
-    if (s->vlan_inner)
+    if (s->vlan_inner) {
         (void)snprintf(buf, len, "%u.%u", s->vlan, s->vlan_inner);
-    else if (s->vlan)
+    } else if (s->vlan) {
         (void)snprintf(buf, len, "%u", s->vlan);
-    else
+    } else {
         (void)snprintf(buf, len, "-");
+    }
 }

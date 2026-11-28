@@ -29,8 +29,9 @@ static constexpr __u32 DRAIN_BATCH = 4096; ///< flows read per bpf_map_lookup_an
 static bool verbose_log;
 
 [[gnu::format(printf, 2, 0)]] static int libbpf_log(enum libbpf_print_level level, const char *fmt, va_list ap) {
-    if (level != LIBBPF_WARN && !verbose_log)
+    if (level != LIBBPF_WARN && !verbose_log) {
         return 0;
+    }
     return vfprintf(stderr, fmt, ap);
 }
 
@@ -48,8 +49,9 @@ static int set_active(struct meter *m, uint32_t idx) {
     const int err =
         bpf_map__update_elem(m->skel->maps.active, &zero, sizeof(zero), &m->flows_fd[idx], sizeof(int), BPF_ANY);
 
-    if (err)
+    if (err) {
         return err;
+    }
     m->active = idx;
     return 0;
 }
@@ -59,12 +61,14 @@ int meter_open(struct meter *m, uint32_t max_flows) {
 
     memset(m, 0, sizeof(*m));
     m->ncpus = libbpf_num_possible_cpus();
-    if (m->ncpus <= 0)
+    if (m->ncpus <= 0) {
         return m->ncpus ? m->ncpus : -EINVAL;
+    }
     // Allocated once: the statistics are read every second for months, without malloc churn.
     m->percpu = calloc((size_t)m->ncpus, sizeof(*m->percpu));
-    if (!m->percpu)
+    if (!m->percpu) {
         return -ENOMEM;
+    }
     m->skel = tcxflow_bpf__open();
     if (!m->skel) {
         err = -errno;
@@ -72,10 +76,12 @@ int meter_open(struct meter *m, uint32_t max_flows) {
         return err;
     }
     err = bpf_map__set_max_entries(m->skel->maps.flows0, max_flows);
-    if (!err)
+    if (!err) {
         err = bpf_map__set_max_entries(m->skel->maps.flows1, max_flows);
-    if (!err)
+    }
+    if (!err) {
         err = tcxflow_bpf__load(m->skel);
+    }
     if (err) {
         meter_close(m);
         return err;
@@ -107,8 +113,9 @@ unsigned meter_link_ifindex(const struct bpf_link *link) {
     struct bpf_link_info info = {};
     __u32 len = sizeof(info);
 
-    if (bpf_link_get_info_by_fd(bpf_link__fd(link), &info, &len))
+    if (bpf_link_get_info_by_fd(bpf_link__fd(link), &info, &len)) {
         return 0;
+    }
     return info.tcx.ifindex;
 }
 
@@ -134,10 +141,12 @@ int meter_drain(const struct meter *m, int idx, meter_flow_fn fn, void *ctx) {
         // The kernel reports a count only on success and at the end of the map (-ENOENT). After
         // any other error, n still holds the buffer size and the buffers the flows of the
         // previous call: passing them on would count those flows twice.
-        if (err && err != -ENOENT)
+        if (err && err != -ENOENT) {
             return err;
-        for (__u32 i = 0; i < n; i++)
+        }
+        for (__u32 i = 0; i < n; i++) {
             fn(ctx, &keys[i], &vals[i]);
+        }
         total += (int)n;
         in = &batch;
     } while (!err);
@@ -151,9 +160,11 @@ int meter_stats(const struct meter *m, uint64_t out[STAT_MAX]) {
                                          (size_t)m->ncpus * sizeof(*m->percpu), 0);
 
     memset(out, 0, STAT_MAX * sizeof(*out));
-    for (int cpu = 0; !err && cpu < m->ncpus; cpu++)
-        for (int i = 0; i < STAT_MAX; i++)
+    for (int cpu = 0; !err && cpu < m->ncpus; cpu++) {
+        for (int i = 0; i < STAT_MAX; i++) {
             out[i] += m->percpu[cpu].c[i];
+        }
+    }
     return err;
 }
 

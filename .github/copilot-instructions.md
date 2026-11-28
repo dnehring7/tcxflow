@@ -14,7 +14,7 @@ Docs: README.md. `src/flow.h`: key/value shared with BPF; `src/meter.c` loads it
 ## Conventions
 - SPDX `GPL-2.0-or-later`, copyright, `@file`/`@brief`. Includes: own header, system, `<bpf/...>`, project; IWYU.
 - Exports: module prefix + snake_case; static helpers unprefixed. Typed `constexpr` with unit (`_NS`, `_LEN`); macros only for strings and function-like code; `///<` on constants and members.
-- `nullptr`, `bool`, `= {}`, `[[maybe_unused]]`, `[[gnu::format]]`; initialized locals at block top; `const`; early returns.
+- `nullptr`, `bool`, `()` for no parameters, `= {}`, `[[maybe_unused]]`, `[[gnu::format]]`; braces on every body; initialized locals at block top; `const`; early returns.
 - Errors: `0`/`-errno` or `-1` + `errno`; user text via `char *err, size_t errlen`. Never log per packet/flow: first failure or increase only.
 - `TCXFLOW_VERSION` (`src/util.h`) = git tag `vX.Y.Z`; `tcxflow.spec` without `v`.
 

@@ -18,9 +18,10 @@
 #include "flow.h"
 #include "ipfix.h"
 
-static constexpr uint32_t FIRST_CAPACITY = 1024; ///< entries allocated on first use; doubled whenever full
-static constexpr uint16_t TCP_FIN = 0x01;        ///< TCP FIN flag
-static constexpr uint16_t TCP_RST = 0x04;        ///< TCP RST flag
+static constexpr uint32_t FIRST_CAPACITY = 1024;           ///< entries allocated on first use; doubled whenever full
+static constexpr uint16_t TCP_FIN = 0x01;                  ///< TCP FIN flag
+static constexpr uint16_t TCP_RST = 0x04;                  ///< TCP RST flag
+static constexpr uint16_t TCP_FIN_RST = TCP_FIN | TCP_RST; ///< FIN or RST: the connection ended
 
 // The key is hashed in 8-byte words: its size must stay a multiple of 8.
 static_assert(sizeof(struct flow_key) % sizeof(uint64_t) == 0, "flow_key size");
@@ -53,29 +54,32 @@ static void list_push_tail(struct flow_cache *c, struct cache_list *list, uint32
 
     l->prev = list->tail;
     l->next = CACHE_NIL;
-    if (list->tail != CACHE_NIL)
+    if (list->tail != CACHE_NIL) {
         link_of(c, list, list->tail)->next = i;
-    else
+    } else {
         list->head = i;
+    }
     list->tail = i;
 }
 
 static void list_remove(struct flow_cache *c, struct cache_list *list, uint32_t i) {
     const struct cache_link *l = link_of(c, list, i);
 
-    if (l->prev != CACHE_NIL)
+    if (l->prev != CACHE_NIL) {
         link_of(c, list, l->prev)->next = l->next;
-    else
+    } else {
         list->head = l->next;
-    if (l->next != CACHE_NIL)
+    }
+    if (l->next != CACHE_NIL) {
         link_of(c, list, l->next)->prev = l->prev;
-    else
+    } else {
         list->tail = l->prev;
+    }
 }
 
 /* A flow that saw FIN or RST ends after a short linger instead of the inactive timeout. */
 static struct cache_list *idle_list_of(struct flow_cache *c, const struct flow_entry *e) {
-    return (e->tcp_flags & (TCP_FIN | TCP_RST)) ? &c->fin : &c->idle;
+    return (e->tcp_flags & TCP_FIN_RST) ? &c->fin : &c->idle;
 }
 
 int cache_init(struct flow_cache *c, uint32_t n_buckets, uint32_t limit, const struct expire_policy *policy,
@@ -89,14 +93,17 @@ int cache_init(struct flow_cache *c, uint32_t n_buckets, uint32_t limit, const s
     // initialisation failed.
     c->free_list = CACHE_NIL;
     c->idle = c->fin = c->age = (struct cache_list){CACHE_NIL, CACHE_NIL};
-    if (!n_buckets || n_buckets > UINT32_MAX / 2 + 1) // stdc_bit_ceil() would wrap to 0
+    if (!n_buckets || n_buckets > UINT32_MAX / 2 + 1) { // stdc_bit_ceil() would wrap to 0
         return -EINVAL;
-    if (getentropy(&c->seed, sizeof(c->seed)))
+    }
+    if (getentropy(&c->seed, sizeof(c->seed))) {
         return -errno;
+    }
     c->limit = limit;
     c->bucket = malloc(stdc_bit_ceil(n_buckets) * sizeof(*c->bucket));
-    if (!c->bucket)
+    if (!c->bucket) {
         return -ENOMEM;
+    }
     c->n_buckets = stdc_bit_ceil(n_buckets);
     memset(c->bucket, 0xff, c->n_buckets * sizeof(*c->bucket));
     return 0;
@@ -152,8 +159,9 @@ static int alloc_entry(struct flow_cache *c, uint32_t *idx) {
     if (c->used == c->capacity) {
         uint32_t cap = c->capacity ? c->capacity * 2 : FIRST_CAPACITY;
 
-        if (cap > c->limit) // more entries than the limit can never be in use at once
+        if (cap > c->limit) { // more entries than the limit can never be in use at once
             cap = c->limit > c->used ? c->limit : c->used + 1;
+        }
         struct flow_entry *e = c->grow_failed ? nullptr : realloc(c->entries, (size_t)cap * sizeof(*e));
 
         if (!e) {
@@ -172,12 +180,15 @@ static uint8_t end_reason(const struct flow_entry *e, uint64_t now_ns, const str
     const uint64_t idle = now_ns > e->last_ns ? now_ns - e->last_ns : 0;
     const uint64_t age = now_ns > e->first_ns ? now_ns - e->first_ns : 0;
 
-    if (idle >= p->inactive_ns)
+    if (idle >= p->inactive_ns) {
         return IPFIX_END_IDLE;
-    if (age >= p->active_ns)
+    }
+    if (age >= p->active_ns) {
         return IPFIX_END_ACTIVE;
-    if ((e->tcp_flags & (TCP_FIN | TCP_RST)) && idle >= p->fin_ns)
+    }
+    if ((e->tcp_flags & TCP_FIN_RST) && idle >= p->fin_ns) {
         return IPFIX_END_DETECTED;
+    }
     return 0;
 }
 
@@ -187,8 +198,9 @@ static void evict(struct flow_cache *c, uint32_t i, uint8_t reason) {
     uint32_t *link = &c->bucket[hash_key(c, &e->key) & (c->n_buckets - 1)];
 
     c->export_fn(c->ctx, e, reason);
-    while (*link != i) // short: entries expire roughly in chain order, see cache_add()
+    while (*link != i) { // short: entries expire roughly in chain order, see cache_add()
         link = &c->entries[*link].next;
+    }
     *link = e->next;
     list_remove(c, idle_list_of(c, e), i);
     list_remove(c, &c->age, i);
@@ -203,18 +215,22 @@ int cache_add(struct flow_cache *c, const struct flow_key *key, const struct flo
     uint32_t prev = CACHE_NIL;
     uint32_t i = 0;
 
-    if (!c->bucket) // cache_init() failed
+    if (!c->bucket) { // cache_init() failed
         return -ENOMEM;
-    if (val->first_ns < c->batch_min_ns)
+    }
+    if (val->first_ns < c->batch_min_ns) {
         c->batch_min_ns = val->first_ns;
-    if (val->last_ns > c->batch_max_ns)
+    }
+    if (val->last_ns > c->batch_max_ns) {
         c->batch_max_ns = val->last_ns;
+    }
     for (i = c->bucket[b]; i != CACHE_NIL; prev = i, i = c->entries[i].next) {
         uint8_t reason = 0;
 
         e = &c->entries[i];
-        if (memcmp(&e->key, key, sizeof(*key)) != 0)
+        if (memcmp(&e->key, key, sizeof(*key)) != 0) {
             continue;
+        }
         // The flow ended before this interval began (a gap longer than the timeout, or a new
         // connection on the same ports after FIN): the record ends there, even though no expiry
         // run came in between to notice.
@@ -231,8 +247,9 @@ int cache_add(struct flow_cache *c, const struct flow_key *key, const struct flo
             e->first_ns = val->first_ns;
             e->ecn = val->ecn;
         }
-        if (val->last_ns > e->last_ns)
+        if (val->last_ns > e->last_ns) {
             e->last_ns = val->last_ns;
+        }
         e->packets += val->packets;
         e->bytes += val->bytes;
         e->tcp_flags = (uint16_t)(e->tcp_flags | val->tcp_flags);
@@ -240,13 +257,16 @@ int cache_add(struct flow_cache *c, const struct flow_key *key, const struct flo
         list_push_tail(c, idle_list_of(c, e), i);
         return 0;
     }
-    for (i = prev == CACHE_NIL ? c->bucket[b] : c->entries[prev].next; i != CACHE_NIL; i = c->entries[i].next)
+    for (i = prev == CACHE_NIL ? c->bucket[b] : c->entries[prev].next; i != CACHE_NIL; i = c->entries[i].next) {
         prev = i; // after an eviction: the rest of the chain
+    }
     // A bound, so that a flood of spoofed sources cannot make the daemon grow without limit.
-    if (c->count >= c->limit)
+    if (c->count >= c->limit) {
         return -ENOSPC;
-    if (alloc_entry(c, &i))
+    }
+    if (alloc_entry(c, &i)) {
         return -ENOMEM;
+    }
     e = &c->entries[i];
     e->key = *key;
     e->first_ns = val->first_ns;
@@ -262,8 +282,9 @@ int cache_add(struct flow_cache *c, const struct flow_key *key, const struct flo
     *(prev == CACHE_NIL ? &c->bucket[b] : &c->entries[prev].next) = i;
     list_push_tail(c, idle_list_of(c, e), i);
     list_push_tail(c, &c->age, i);
-    if (++c->count > c->n_buckets)
+    if (++c->count > c->n_buckets) {
         grow_buckets(c);
+    }
     return 0;
 }
 
@@ -278,8 +299,9 @@ static uint32_t expire_list(struct flow_cache *c, struct cache_list *list, uint6
         const uint32_t i = list->head;
         const uint8_t reason = end_reason(&c->entries[i], now_ns, &c->policy);
 
-        if (!reason)
+        if (!reason) {
             break;
+        }
         evict(c, i, reason);
         exported++;
     }
@@ -344,10 +366,12 @@ static void sort_batch(struct flow_cache *c, struct cache_list *list, bool by_fi
     }
     // Without memory to sort, ended flows can only wait a little longer behind younger ones.
     idx = n > 1 ? malloc(n * sizeof(*idx)) : nullptr;
-    if (!idx)
+    if (!idx) {
         return;
-    for (uint32_t i = list->tail, k = n; k > 0; i = link_of(c, list, i)->prev)
+    }
+    for (uint32_t i = list->tail, k = n; k > 0; i = link_of(c, list, i)->prev) {
         idx[--k] = i;
+    }
     qsort_r(idx, n, sizeof(*idx), by_time, &ctx);
     for (uint32_t k = 0; k < n; k++) {
         struct cache_link *l = link_of(c, list, idx[k]);
@@ -355,17 +379,19 @@ static void sort_batch(struct flow_cache *c, struct cache_list *list, bool by_fi
         l->prev = k ? idx[k - 1] : before;
         l->next = k + 1 < n ? idx[k + 1] : CACHE_NIL;
     }
-    if (before == CACHE_NIL)
+    if (before == CACHE_NIL) {
         list->head = idx[0];
-    else
+    } else {
         link_of(c, list, before)->next = idx[0];
+    }
     list->tail = idx[n - 1];
     free(idx);
 }
 
 void cache_batch_end(struct flow_cache *c) {
-    if (c->batch_max_ns < c->batch_min_ns || c->batch_max_ns - c->batch_min_ns <= CACHE_BATCH_SPREAD_NS)
+    if (c->batch_max_ns < c->batch_min_ns || c->batch_max_ns - c->batch_min_ns <= CACHE_BATCH_SPREAD_NS) {
         return;
+    }
     sort_batch(c, &c->idle, false);
     sort_batch(c, &c->fin, false);
     sort_batch(c, &c->age, true);

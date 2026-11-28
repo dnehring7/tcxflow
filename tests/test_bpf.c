@@ -48,8 +48,9 @@ struct pkt {
 };
 
 static void put(struct pkt *p, const void *src, size_t len) {
-    if (p->len + len > sizeof(p->data))
+    if (p->len + len > sizeof(p->data)) {
         abort(); // a test builds a packet too large for the buffer
+    }
     memcpy(p->data + p->len, src, len);
     p->len += len;
 }
@@ -69,8 +70,9 @@ static void put32(struct pkt *p, uint32_t v) {
 }
 
 static void put_zero(struct pkt *p, size_t len) {
-    if (p->len + len > sizeof(p->data))
+    if (p->len + len > sizeof(p->data)) {
         abort();
+    }
     memset(p->data + p->len, 0, len);
     p->len += len;
 }
@@ -173,7 +175,7 @@ static void collect([[maybe_unused]] void *ctx, const struct flow_key *key, cons
 }
 
 /* Drain both flow maps; the flows are then in seen[0..n_seen). */
-static void drain(void) {
+static void drain() {
     n_seen = 0;
     CHECK(meter_drain(&m, 0, collect, nullptr) >= 0);
     CHECK(meter_drain(&m, 1, collect, nullptr) >= 0);
@@ -189,7 +191,7 @@ static uint64_t stat(enum flow_stat idx) {
 /* ------------------------------------------------------------------ */
 /* Tests                                                              */
 
-static void test_ipv4_tcp(void) {
+static void test_ipv4_tcp() {
     struct pkt p;
     uint8_t addr[4];
 
@@ -217,7 +219,7 @@ static void test_ipv4_tcp(void) {
     CHECK(seen[0].val.first_ns > 0 && seen[0].val.last_ns >= seen[0].val.first_ns);
 }
 
-static void test_tcp_flags_accumulate(void) {
+static void test_tcp_flags_accumulate() {
     struct pkt p;
 
     eth(&p, 0x0800);
@@ -240,7 +242,7 @@ static void test_tcp_flags_accumulate(void) {
     CHECK_EQ(seen[0].val.tcp_flags, 0xe13);
 }
 
-static void test_ipv4_udp_and_icmp(void) {
+static void test_ipv4_udp_and_icmp() {
     struct pkt p;
     int udp_idx = 0;
 
@@ -266,7 +268,7 @@ static void test_ipv4_udp_and_icmp(void) {
 
 static constexpr uint16_t IP_MF = 0x2000; // more fragments
 
-static void test_ipv4_fragment(void) {
+static void test_ipv4_fragment() {
     struct pkt p;
 
     eth(&p, 0x0800);
@@ -282,7 +284,7 @@ static void test_ipv4_fragment(void) {
 }
 
 /* The first fragment has the ports; IPv4 also allows one that ends inside the transport header. */
-static void test_ipv4_first_fragments(void) {
+static void test_ipv4_first_fragments() {
     struct pkt p;
     int full = 0;
 
@@ -306,7 +308,7 @@ static void test_ipv4_first_fragments(void) {
 }
 
 /* DCCP has its ports where UDP has them. */
-static void test_dccp_ports(void) {
+static void test_dccp_ports() {
     struct pkt p;
 
     eth(&p, 0x0800);
@@ -322,7 +324,7 @@ static void test_dccp_ports(void) {
     CHECK_EQ(ntohs(seen[0].key.dport), 6004);
 }
 
-static void test_ipv6_icmpv6(void) {
+static void test_ipv6_icmpv6() {
     struct pkt p;
 
     eth(&p, 0x86dd);
@@ -340,7 +342,7 @@ static void test_ipv6_icmpv6(void) {
     CHECK_EQ(seen[0].val.bytes, 40 + 64);
 }
 
-static void test_ipv6_extension_header(void) {
+static void test_ipv6_extension_header() {
     struct pkt p;
 
     eth(&p, 0x86dd);
@@ -358,7 +360,7 @@ static void test_ipv6_extension_header(void) {
     CHECK_EQ(seen[0].val.bytes, 40 + 8 + 20 + 100);
 }
 
-static void test_ipv6_fragments(void) {
+static void test_ipv6_fragments() {
     struct pkt p;
     int first = 0;
 
@@ -393,7 +395,7 @@ static void test_ipv6_fragments(void) {
  * RFC 8200 asks receivers to accept chains longer than recommended: counted without ports, with
  * the header where parsing stopped as the protocol.
  */
-static void test_ipv6_long_extension_chain(void) {
+static void test_ipv6_long_extension_chain() {
     struct pkt p;
 
     eth(&p, 0x86dd);
@@ -411,7 +413,7 @@ static void test_ipv6_long_extension_chain(void) {
     CHECK_EQ(seen[0].val.bytes, 40 + (7 * 8) + 8);
 }
 
-static void test_vlan_tag_in_packet(void) {
+static void test_vlan_tag_in_packet() {
     struct pkt p;
 
     eth(&p, 0x8100); // e.g. the inner tag of a QinQ frame
@@ -430,7 +432,7 @@ static void test_vlan_tag_in_packet(void) {
 }
 
 /* Both tags of a QinQ frame in the packet (no VLAN offload): parsed from the Ethernet header. */
-static void test_qinq_two_tags_in_packet(void) {
+static void test_qinq_two_tags_in_packet() {
     struct pkt p;
 
     eth(&p, 0x88a8); // service tag
@@ -452,7 +454,7 @@ static void test_qinq_two_tags_in_packet(void) {
 }
 
 /* The same addresses and ports in two VLANs (tenants reusing a network) stay two flows. */
-static void test_vlans_do_not_merge(void) {
+static void test_vlans_do_not_merge() {
     struct pkt p;
     int first = 0;
 
@@ -473,7 +475,7 @@ static void test_vlans_do_not_merge(void) {
 }
 
 /* ECN marks (ECT(0), not-ECT, CE, ECT(1)) do not split a flow; the first packet's are kept. */
-static void test_ecn_same_flow(void) {
+static void test_ecn_same_flow() {
     static const uint8_t tos[] = {0x02, 0x00, 0x03, 0x01};
     struct pkt p;
 
@@ -490,7 +492,7 @@ static void test_ecn_same_flow(void) {
     CHECK_EQ(seen[0].val.packets, 4);
 }
 
-static void test_gso_segments(void) {
+static void test_gso_segments() {
     struct pkt p;
 
     eth(&p, 0x0800);
@@ -504,7 +506,7 @@ static void test_gso_segments(void) {
 }
 
 /* Untrusted GSO packets (virtio-net, tun) have gso_segs 0: the count comes from gso_size. */
-static void test_gso_untrusted(void) {
+static void test_gso_untrusted() {
     struct pkt p;
 
     eth(&p, 0x0800);
@@ -529,7 +531,7 @@ static constexpr size_t IP_TOT_LEN = 14 + 2; // offset of iphdr.tot_len in an Et
  * Lengths that contradict the header or the frame: counted as malformed, never as a flow, and
  * nothing is read from the padding behind the IP length.
  */
-static void test_malformed_packets(void) {
+static void test_malformed_packets() {
     const uint64_t trunc = stat(STAT_TRUNC);
     struct pkt p;
 
@@ -582,7 +584,7 @@ static constexpr size_t UDP_LEN = 14 + 20 + 4; // offset of udphdr.len behind Et
  * The UDP length: below 8 or beyond the IP payload, the kernel drops the datagram. 0 in IPv6
  * stands for a jumbogram, a first fragment's covers all fragments, and bytes behind it count.
  */
-static void test_udp_length(void) {
+static void test_udp_length() {
     const uint64_t trunc = stat(STAT_TRUNC);
     struct pkt p;
     int seen6 = 0;
@@ -622,17 +624,19 @@ static void test_udp_length(void) {
     CHECK_EQ(n_seen, 3);
     CHECK_EQ(stat(STAT_TRUNC) - trunc, 9);
     for (int i = 0; i < n_seen; i++) {
-        if (ntohs(seen[i].key.sport) == 5000)
+        if (ntohs(seen[i].key.sport) == 5000) {
             CHECK_EQ(seen[i].val.bytes, 20 + 8 + 32);
-        if (ntohs(seen[i].key.sport) == 6000)
+        }
+        if (ntohs(seen[i].key.sport) == 6000) {
             CHECK_EQ(seen[i].val.bytes, 20 + 8 + 4);
+        }
         seen6 += ntohs(seen[i].key.sport) == 7000;
     }
     CHECK_EQ(seen6, 1);
 }
 
 /* An IPv6 Authentication Header needs 12 bytes at least (RFC 4302): 8 is malformed. */
-static void test_ipv6_auth_header(void) {
+static void test_ipv6_auth_header() {
     const uint64_t trunc = stat(STAT_TRUNC);
     struct pkt p;
 
@@ -658,7 +662,7 @@ static void test_ipv6_auth_header(void) {
 }
 
 /* The longest valid TCP header (data offset 15 words), exactly filling tot_len: a flow. */
-static void test_tcp_options_exact(void) {
+static void test_tcp_options_exact() {
     struct pkt p;
 
     eth(&p, 0x0800);
@@ -672,7 +676,7 @@ static void test_tcp_options_exact(void) {
     CHECK_EQ(seen[0].val.bytes, 80 + 80); // both segments carry the 80 bytes of headers
 }
 
-static void test_egress_interfaces(void) {
+static void test_egress_interfaces() {
     struct pkt p;
 
     eth(&p, 0x0800);
@@ -688,7 +692,7 @@ static void test_egress_interfaces(void) {
 }
 
 /* Packets without payload in a frame padded to the Ethernet minimum: only layer 3 bytes count. */
-static void test_zero_payload_padding(void) {
+static void test_zero_payload_padding() {
     struct pkt p;
 
     eth(&p, 0x0800);
@@ -703,11 +707,12 @@ static void test_zero_payload_padding(void) {
     run(&p, FLOW_DIR_IN, 0, 0);
     drain();
     CHECK_EQ(n_seen, 2);
-    for (int i = 0; i < n_seen; i++)
+    for (int i = 0; i < n_seen; i++) {
         CHECK_EQ(seen[i].val.bytes, seen[i].key.proto == 6 ? 40 : 28);
+    }
 }
 
-static void test_ignored_packets(void) {
+static void test_ignored_packets() {
     const uint64_t nonip = stat(STAT_NONIP);
     const uint64_t trunc = stat(STAT_TRUNC);
     struct pkt p;
@@ -728,7 +733,7 @@ static void test_ignored_packets(void) {
     CHECK_EQ(stat(STAT_TRUNC) - trunc, 2);
 }
 
-static void test_map_swap(void) {
+static void test_map_swap() {
     struct pkt p;
     int idle = 0;
 
@@ -744,7 +749,7 @@ static void test_map_swap(void) {
 }
 
 /* A failed batch call passes on no flows: its buffers still hold the flows of an earlier call. */
-static void test_drain_error(void) {
+static void test_drain_error() {
     struct meter bad = m;
 
     bad.flows_fd[0] = -1;
@@ -754,17 +759,18 @@ static void test_drain_error(void) {
 }
 
 /* Bring the loopback device of the current network namespace up. */
-static int loopback_up(void) {
+static int loopback_up() {
     struct ifreq ifr = {.ifr_name = "lo"};
     const int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
     int rc = -1;
 
     if (fd >= 0 && !ioctl(fd, SIOCGIFFLAGS, &ifr)) {
-        ifr.ifr_flags |= IFF_UP;
+        ifr.ifr_flags = (short)((unsigned)ifr.ifr_flags | (unsigned)IFF_UP);
         rc = ioctl(fd, SIOCSIFFLAGS, &ifr);
     }
-    if (fd >= 0)
+    if (fd >= 0) {
         (void)close(fd);
+    }
     return rc;
 }
 
@@ -779,10 +785,12 @@ static void loopback_datagram(uint16_t port) {
     to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     if (rx < 0 || tx < 0) {
         CHECK(0);
-        if (rx >= 0)
+        if (rx >= 0) {
             (void)close(rx);
-        if (tx >= 0)
+        }
+        if (tx >= 0) {
             (void)close(tx);
+        }
         return;
     }
     CHECK_EQ(setsockopt(rx, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)), 0);
@@ -798,7 +806,7 @@ static void loopback_datagram(uint16_t port) {
  * the packets from tcxflow, which attaches in front of it. Real interfaces, so in a network
  * namespace of its own: only the test's datagram crosses its loopback device.
  */
-static void test_attach_before_other_programs(void) {
+static void test_attach_before_other_programs() {
     const struct bpf_insn pass[] = {
         {.code = BPF_ALU64 | BPF_MOV | BPF_K, .dst_reg = BPF_REG_0, .imm = TCX_PASS},
         {.code = BPF_JMP | BPF_EXIT},
@@ -833,7 +841,7 @@ static void test_attach_before_other_programs(void) {
 }
 
 /* A map that loses packets drains exactly max-flows flows: the daemon reads the counters only then. */
-static void test_map_full(void) {
+static void test_map_full() {
     const uint64_t lost = stat(STAT_FULL_PKTS);
     struct pkt p;
 
@@ -848,7 +856,7 @@ static void test_map_full(void) {
     CHECK_EQ(stat(STAT_FULL_PKTS) - lost, 76);
 }
 
-int main(void) {
+int main() {
     int err = 0;
 
     if (geteuid() != 0) {

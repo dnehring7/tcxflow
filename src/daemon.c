@@ -112,8 +112,9 @@ static size_t template_message(void *ctx, unsigned index, uint8_t *buf, size_t l
 
 /* Every message goes to every collector, so collectors are redundant copies. */
 static void send_queued(struct daemon *d) {
-    for (int i = 0; i < d->cfg->n_collectors; i++)
+    for (int i = 0; i < d->cfg->n_collectors; i++) {
         collector_export_batch(&d->coll[i], d->out_mm, d->n_out, template_message, d);
+    }
     d->n_out = 0;
 }
 
@@ -123,8 +124,9 @@ static void send_message(void *ctx, const uint8_t *msg, size_t len) {
 
     memcpy(d->out[d->n_out], msg, len);
     d->out_iov[d->n_out].iov_len = len;
-    if (++d->n_out == SEND_BATCH)
+    if (++d->n_out == SEND_BATCH) {
         send_queued(d);
+    }
 }
 
 /* cache_export_fn */
@@ -154,18 +156,21 @@ static void collect_flow(void *ctx, const struct flow_key *key, const struct flo
     // Cache full (or out of memory): exporting this interval at once loses no count, where
     // dropping it would.
     if (err) {
-        const struct flow_entry e = {.key = *key,
-                                     .first_ns = val->first_ns,
-                                     .last_ns = val->last_ns,
-                                     .packets = val->packets,
-                                     .bytes = val->bytes,
-                                     .tcp_flags = (uint16_t)val->tcp_flags,
-                                     .ecn = val->ecn};
+        const struct flow_entry e = {
+            .key = *key,
+            .first_ns = val->first_ns,
+            .last_ns = val->last_ns,
+            .packets = val->packets,
+            .bytes = val->bytes,
+            .tcp_flags = (uint16_t)val->tcp_flags,
+            .ecn = val->ecn,
+        };
 
         export_flow(d, &e, IPFIX_END_LACK);
-        if (d->uncached++ == 0)
+        if (d->uncached++ == 0) {
             log_msg("WARNING: flow cache full (%u flows%s): new flows are exported every second", d->cache.count,
                     err == -ENOMEM ? ", out of memory" : "");
+        }
     }
     d->packets += val->packets;
     d->bytes += val->bytes;
@@ -179,11 +184,13 @@ static void collect_flow(void *ctx, const struct flow_key *key, const struct flo
 static void warn_if_lost(struct daemon *d) {
     uint64_t st[STAT_MAX];
 
-    if (meter_stats(&d->meter, st))
+    if (meter_stats(&d->meter, st)) {
         return;
-    if (st[STAT_FULL_PKTS] > d->lost_seen)
+    }
+    if (st[STAT_FULL_PKTS] > d->lost_seen) {
         log_msg("WARNING: flow table full, %llu packets not accounted - raise max-flows (now %u)",
                 (unsigned long long)(st[STAT_FULL_PKTS] - d->lost_seen), d->cfg->max_flows);
+    }
     d->lost_seen = st[STAT_FULL_PKTS];
 }
 
@@ -192,9 +199,11 @@ static void warn_if_lost(struct daemon *d) {
  * can be detached on its own (bpftool link detach): the links tell, no name lookup is needed.
  */
 static bool links_attached(const struct iface_state *s) {
-    for (int dir = FLOW_DIR_IN; dir <= FLOW_DIR_OUT; dir++)
-        if (s->link[dir] && meter_link_ifindex(s->link[dir]) != s->ifindex)
+    for (int dir = FLOW_DIR_IN; dir <= FLOW_DIR_OUT; dir++) {
+        if (s->link[dir] && meter_link_ifindex(s->link[dir]) != s->ifindex) {
             return false;
+        }
+    }
     return true;
 }
 
@@ -212,8 +221,9 @@ static void check_target(struct daemon *d) {
         d->target_gone = true;
         stop_requested = 1;
     }
-    if (d->target_gone) // its interfaces went with the namespace: no message for each of them
+    if (d->target_gone) { // its interfaces went with the namespace: no message for each of them
         return;
+    }
     for (int i = 0; i < d->ifaces.n; i++) {
         struct iface_state *s = &d->ifaces.ifs[i];
 
@@ -228,8 +238,9 @@ static void check_target(struct daemon *d) {
 
 /* One absolute deadline: a slow collector delays the tick by wait_ns at most, however much it sends. */
 static void set_export_deadline(struct daemon *d, uint64_t wait_ns) {
-    for (int i = 0; i < d->cfg->n_collectors; i++)
+    for (int i = 0; i < d->cfg->n_collectors; i++) {
         d->coll[i].wait_until_ns = d->now_ns + wait_ns;
+    }
 }
 
 /* The largest message that fits the path MTU of every collector: all get the same messages. */
@@ -239,16 +250,18 @@ static size_t export_max_len(struct daemon *d) {
     for (int i = 0; i < d->cfg->n_collectors; i++) {
         const size_t m = collector_max_message(&d->coll[i]);
 
-        if (m && (!max || m < max))
+        if (m && (!max || m < max)) {
             max = m;
+        }
     }
     return max;
 }
 
 /* Logs the first failure of a series only, so a lasting problem is not logged every second. */
 static void drain_failed(struct daemon *d, const char *what, int err) {
-    if (d->drain_errors++ == 0)
+    if (d->drain_errors++ == 0) {
         log_msg("%s flow map failed: %s (retrying every second)", what, strerror(-err));
+    }
     // Meanwhile the active map fills up and new flows go uncounted: a restart with fresh maps
     // recovers from a lasting failure, waiting does not.
     if (d->drain_errors == DRAIN_RETRIES) {
@@ -268,10 +281,11 @@ static void tick(struct daemon *d) {
     if (d->undrained < 0) {
         const int idle = meter_swap(&d->meter);
 
-        if (idle < 0)
+        if (idle < 0) {
             drain_failed(d, "switching", idle);
-        else
+        } else {
             d->undrained = idle;
+        }
     }
     if (d->undrained >= 0) {
         int n = 0;
@@ -284,10 +298,12 @@ static void tick(struct daemon *d) {
         } else {
             // Packets are lost only in a full map, which drains max-flows flows (test_map_full);
             // one drained in several attempts may have been full too.
-            if ((uint32_t)n >= d->cfg->max_flows || d->drain_errors)
+            if ((uint32_t)n >= d->cfg->max_flows || d->drain_errors) {
                 warn_if_lost(d);
-            if (d->drain_errors)
+            }
+            if (d->drain_errors) {
                 log_msg("flow maps drained again after %llu failures", (unsigned long long)d->drain_errors);
+            }
             d->drain_errors = 0;
             d->undrained = -1;
         }
@@ -297,17 +313,19 @@ static void tick(struct daemon *d) {
     send_queued(d);
     check_target(d);
     d->tick_ns = clock_ns(CLOCK_MONOTONIC) - d->now_ns;
-    if (d->tick_ns > d->tick_max_ns)
+    if (d->tick_ns > d->tick_max_ns) {
         d->tick_max_ns = d->tick_ns;
+    }
 }
 
 static void format_duration(uint64_t sec, char *buf, size_t len) {
-    if (sec >= 86400)
+    if (sec >= 86400) {
         (void)snprintf(buf, len, "%llud %lluh %llum", (unsigned long long)(sec / 86400),
                        (unsigned long long)(sec % 86400 / 3600), (unsigned long long)(sec % 3600 / 60));
-    else
+    } else {
         (void)snprintf(buf, len, "%lluh %llum %llus", (unsigned long long)(sec / 3600),
                        (unsigned long long)(sec % 3600 / 60), (unsigned long long)(sec % 60));
+    }
 }
 
 static uint64_t timeval_us(struct timeval tv) { return ((uint64_t)tv.tv_sec * 1000000U) + (uint64_t)tv.tv_usec; }
@@ -321,11 +339,13 @@ static void reply_stats(const struct daemon *d, int fd) {
     int gone = 0;
 
     (void)meter_stats(&d->meter, st);
-    if (!getrusage(RUSAGE_SELF, &ru))
+    if (!getrusage(RUSAGE_SELF, &ru)) {
         cpu_us = timeval_us(ru.ru_utime) + timeval_us(ru.ru_stime);
+    }
     format_duration(up_ns / NSEC_PER_SEC, uptime, sizeof(uptime));
-    for (int i = 0; i < d->ifaces.n; i++)
+    for (int i = 0; i < d->ifaces.n; i++) {
         gone += d->ifaces.ifs[i].gone;
+    }
     (void)dprintf(fd, "%-18s %s\n", "version", TCXFLOW_VERSION);
     (void)dprintf(fd, "%-18s %s\n", "uptime", uptime);
     // Userspace CPU and memory, to watch the exporter's own cost over months of runtime.
@@ -348,9 +368,10 @@ static void reply_stats(const struct daemon *d, int fd) {
     (void)dprintf(fd, "%-18s %llu (cache full: exported at once)\n", "flows uncached", (unsigned long long)d->uncached);
     (void)dprintf(fd, "%-18s %llu\n", "flows exported", (unsigned long long)d->ipfix.n_records);
     (void)dprintf(fd, "%-18s %llu\n", "ipfix messages", (unsigned long long)d->ipfix.n_messages);
-    for (int i = 0; i < d->cfg->n_collectors; i++)
+    for (int i = 0; i < d->cfg->n_collectors; i++) {
         (void)dprintf(fd, "%-18s %s: %llu sent, %llu errors\n", "collector", d->cfg->collectors[i],
                       (unsigned long long)d->coll[i].sent, (unsigned long long)d->coll[i].errors);
+    }
 }
 
 static void reply_interfaces(const struct daemon *d, int fd) {
@@ -372,14 +393,16 @@ static void handle_control(struct daemon *d) {
     char cmd[64];
     const int fd = control_accept(d->ctl_fd, cmd, sizeof(cmd));
 
-    if (fd < 0)
+    if (fd < 0) {
         return;
-    if (!strcmp(cmd, "stats"))
+    }
+    if (!strcmp(cmd, "stats")) {
         reply_stats(d, fd);
-    else if (!strcmp(cmd, "interfaces"))
+    } else if (!strcmp(cmd, "interfaces")) {
         reply_interfaces(d, fd);
-    else
+    } else {
         (void)dprintf(fd, "unknown command \"%s\"\n", cmd);
+    }
     (void)close(fd);
 }
 
@@ -393,8 +416,9 @@ static int enter_netns(struct daemon *d) {
     fd = open(d->netns_path, O_RDONLY | O_CLOEXEC);
     if (fd < 0 || fstat(fd, &st) || setns(fd, CLONE_NEWNET)) {
         log_msg("network namespace %s: %s", d->netns_path, strerror(errno));
-        if (fd >= 0)
+        if (fd >= 0) {
             (void)close(fd);
+        }
         return -1;
     }
     d->netns_dev = st.st_dev;
@@ -421,8 +445,9 @@ static int attach_interfaces(struct daemon *d) {
         }
         vlan_of_interface(s->cfg->name, &s->vlan, &s->vlan_inner); // in the metered namespace
         for (int dir = FLOW_DIR_IN; dir <= FLOW_DIR_OUT; dir++) {
-            if (!s->cfg->dir[dir])
+            if (!s->cfg->dir[dir]) {
                 continue;
+            }
             // A tcx link, not a classic tc filter: it detaches by itself when tcxflow dies, even
             // by SIGKILL, so a crash never leaves a stale program behind.
             s->link[dir] = meter_attach(&d->meter, (int)s->ifindex, (enum flow_dir)dir);
@@ -487,8 +512,9 @@ static int start(struct daemon *d) {
         log_msg("flow cache: %s", strerror(-rc));
         return -1;
     }
-    if (d->cfg->netns[0] && enter_netns(d))
+    if (d->cfg->netns[0] && enter_netns(d)) {
         return -1;
+    }
     return attach_interfaces(d);
 }
 
@@ -504,8 +530,9 @@ static int stop(struct daemon *d) {
 
         detach_interfaces(d);
         swapped = meter_swap(&d->meter); // returns when no program run is left
-        if (swapped < 0)
+        if (swapped < 0) {
             drained = false;
+        }
         // The map written last holds the newest interval, the other one an undrained, older one if
         // any: that one first, so the cache gets them in time order. After a switch it is active.
         older = swapped < 0 ? d->meter.active ^ 1U : d->meter.active;
@@ -513,12 +540,14 @@ static int stop(struct daemon *d) {
         // The whole cache goes out at once; systemd allows 90 s to stop.
         set_export_deadline(d, FINAL_EXPORT_WAIT_NS);
         ipfix_set_max_len(&d->ipfix, export_max_len(d)); // a signal can come before the first tick
-        for (int i = 0; i < d->cfg->n_collectors; i++)
+        for (int i = 0; i < d->cfg->n_collectors; i++) {
             errors[i] = d->coll[i].errors;
+        }
         for (uint32_t k = 0; k < 2; k++) {
             cache_batch_begin(&d->cache);
-            if (meter_drain(&d->meter, (int)(older ^ k), collect_flow, d) < 0)
+            if (meter_drain(&d->meter, (int)(older ^ k), collect_flow, d) < 0) {
                 drained = false;
+            }
             cache_batch_end(&d->cache);
         }
         (void)cache_expire(&d->cache, d->now_ns, true);
@@ -534,19 +563,23 @@ static int stop(struct daemon *d) {
         }
         log_msg("stopped: %llu flows exported in %llu messages%s", (unsigned long long)d->ipfix.n_records,
                 (unsigned long long)d->ipfix.n_messages, drained ? "" : ", but the flow maps could not be drained");
-        if (!drained)
+        if (!drained) {
             rc = -1;
+        }
         meter_close(&d->meter);
     }
     if (d->ctl_fd >= 0) {
         (void)unlink(d->cfg->socket); // while the lock is still held: never another instance's socket
         (void)close(d->ctl_fd);
     }
-    if (d->lock_fd >= 0)
+    if (d->lock_fd >= 0) {
         (void)close(d->lock_fd);
-    for (int i = 0; i < d->cfg->n_collectors; i++)
-        if (d->coll[i].fd >= 0)
+    }
+    for (int i = 0; i < d->cfg->n_collectors; i++) {
+        if (d->coll[i].fd >= 0) {
             (void)close(d->coll[i].fd);
+        }
+    }
     cache_destroy(&d->cache);
     return rc;
 }
@@ -566,8 +599,9 @@ int daemon_run(const struct config *cfg) {
         d.out_iov[i].iov_base = d.out[i];
         d.out_mm[i].msg_hdr = (struct msghdr){.msg_iov = &d.out_iov[i], .msg_iovlen = 1};
     }
-    for (int i = 0; i < CONFIG_MAX_COLLECTORS; i++)
+    for (int i = 0; i < CONFIG_MAX_COLLECTORS; i++) {
         d.coll[i].fd = -1;
+    }
     ipfix_init(&d.ipfix, cfg->observation_domain, cfg->template_refresh * NSEC_PER_SEC,
                cfg->export_interval * NSEC_PER_SEC, send_message, &d);
     set_now(&d);
@@ -601,16 +635,19 @@ int daemon_run(const struct config *cfg) {
             tick(&d);
             after = clock_ns(CLOCK_MONOTONIC);
             next += NSEC_PER_SEC;
-            if (next <= after) // we fell behind (a very slow tick, or the process was stopped): skip, do not catch up
+            if (next <= after) { // we fell behind (a very slow tick, or the process was stopped): skip, do not catch up
                 next = after + NSEC_PER_SEC;
+            }
             continue;
         }
-        if (poll(&pfd, 1, (int)((next - now + 999999) / 1000000)) > 0 && (pfd.revents & POLLIN))
+        if (poll(&pfd, 1, (int)((next - now + 999999) / 1000000)) > 0 && ((unsigned)pfd.revents & POLLIN)) {
             handle_control(&d);
+        }
     }
 
     rc = d.target_gone || d.meter_failed ? 1 : 0;
-    if (stop(&d))
+    if (stop(&d)) {
         rc = 1;
+    }
     return rc;
 }

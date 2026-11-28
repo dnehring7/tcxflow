@@ -82,7 +82,7 @@ static uint8_t *put32(uint8_t *p, uint32_t v) { return put16(put16(p, (uint16_t)
 
 static uint8_t *put64(uint8_t *p, uint64_t v) { return put32(put32(p, (uint32_t)(v >> 32)), (uint32_t)v); }
 
-static uint16_t get16(const uint8_t *p) { return (uint16_t)((p[0] << 8) | p[1]); }
+static uint16_t get16(const uint8_t *p) { return (uint16_t)(((unsigned)p[0] << 8) | p[1]); }
 
 static uint8_t *put_bytes(uint8_t *p, const void *src, size_t len) {
     memcpy(p, src, len);
@@ -91,8 +91,9 @@ static uint8_t *put_bytes(uint8_t *p, const void *src, size_t len) {
 
 static uint8_t *put_template(uint8_t *p, uint16_t id, const struct ipfix_ie *tpl) {
     p = put16(put16(p, id), (uint16_t)N_IE);
-    for (size_t i = 0; i < N_IE; i++)
+    for (size_t i = 0; i < N_IE; i++) {
         p = put16(put16(p, tpl[i].id), tpl[i].len);
+    }
     return p;
 }
 
@@ -110,15 +111,18 @@ size_t ipfix_template_message(const struct ipfix_exporter *x, unsigned index, ui
     const size_t msg_len = IPFIX_HDR_LEN + 4 + ((both ? 2 : 1) * TPL_LEN);
     uint8_t *p = buf;
 
-    if (index >= (both ? 1U : 2U) || msg_len > len)
+    if (index >= (both ? 1U : 2U) || msg_len > len) {
         return 0;
+    }
     // The sequence number counts data records only: a template message has that of the next one.
     p = put_header(p, msg_len, now_sec, x->seq, x->domain);
     p = put16(put16(p, IPFIX_SET_TEMPLATE), (uint16_t)(msg_len - IPFIX_HDR_LEN));
-    if (both || index == 0)
+    if (both || index == 0) {
         p = put_template(p, IPFIX_TPL_V4, tpl_v4);
-    if (both || index == 1)
+    }
+    if (both || index == 1) {
         (void)put_template(p, IPFIX_TPL_V6, tpl_v6);
+    }
     return msg_len;
 }
 
@@ -136,8 +140,9 @@ static void begin_message(struct ipfix_exporter *x) {
 static void start_message(struct ipfix_exporter *x, uint64_t now_ns, uint32_t now_sec) {
     x->started_ns = now_ns;
     begin_message(x);
-    if (!templates_due(x, now_ns))
+    if (!templates_due(x, now_ns)) {
         return;
+    }
     if (IPFIX_HDR_LEN + TPL_SET_LEN + 4 + IPFIX_REC_V6 <= x->max_len) {
         uint8_t *p = put16(put16(x->msg + x->len, IPFIX_SET_TEMPLATE), (uint16_t)TPL_SET_LEN);
 
@@ -157,8 +162,9 @@ static void start_message(struct ipfix_exporter *x, uint64_t now_ns, uint32_t no
 }
 
 static void close_set(struct ipfix_exporter *x) {
-    if (x->set_id)
+    if (x->set_id) {
         (void)put16(x->msg + x->set_off + 2, (uint16_t)(x->len - x->set_off));
+    }
     x->set_id = 0;
 }
 
@@ -187,24 +193,28 @@ void ipfix_init(struct ipfix_exporter *x, uint32_t domain, uint64_t refresh_ns, 
 }
 
 void ipfix_set_max_len(struct ipfix_exporter *x, size_t max_len) {
-    if (!max_len) // RFC 7011: 512-byte packets when the path MTU is unknown
+    if (!max_len) { // RFC 7011: 512-byte packets when the path MTU is unknown
         max_len = IPFIX_MSG_UNKNOWN;
-    if (max_len > IPFIX_MSG_MAX)
+    }
+    if (max_len > IPFIX_MSG_MAX) {
         max_len = IPFIX_MSG_MAX;
+    }
     x->max_len = max_len < IPFIX_MSG_MIN ? IPFIX_MSG_MIN : max_len;
 }
 
 void ipfix_tick(struct ipfix_exporter *x, uint64_t now_ns, uint32_t now_sec) {
     // By age, so skipped ticks count; half a tick early, so jitter on the tick grid costs no tick.
-    if (x->len && now_ns - x->started_ns + (NSEC_PER_SEC / 2) > x->wait_ns)
+    if (x->len && now_ns - x->started_ns + (NSEC_PER_SEC / 2) > x->wait_ns) {
         ipfix_flush(x, now_sec);
+    }
     if (templates_due(x, now_ns)) {
         ipfix_flush(x, now_sec); // the data waiting goes first
         start_message(x, now_ns, now_sec);
     }
     // Templates, also those ipfix_add() started a message with, never wait for batched data.
-    if (x->len > IPFIX_HDR_LEN && get16(x->msg + IPFIX_HDR_LEN) == IPFIX_SET_TEMPLATE)
+    if (x->len > IPFIX_HDR_LEN && get16(x->msg + IPFIX_HDR_LEN) == IPFIX_SET_TEMPLATE) {
         ipfix_flush(x, now_sec);
+    }
 }
 
 static void send_message(struct ipfix_exporter *x, uint32_t now_sec) {
@@ -231,16 +241,18 @@ static void split_message(struct ipfix_exporter *x, uint32_t now_sec) {
         const uint16_t id = get16(msg + off);
         size_t rlen = id == IPFIX_TPL_V4 ? IPFIX_REC_V4 : IPFIX_REC_V6;
 
-        if (id == IPFIX_SET_TEMPLATE)
+        if (id == IPFIX_SET_TEMPLATE) {
             rlen = TPL_LEN;
+        }
         end = off + get16(msg + off + 2);
         for (size_t pos = off + 4; pos < end; pos += rlen) {
             if (!fits(x, rlen, id)) {
                 send_message(x, now_sec);
                 begin_message(x);
             }
-            if (x->set_id != id)
+            if (x->set_id != id) {
                 open_set(x, id);
+            }
             memcpy(x->msg + x->len, msg + pos, rlen);
             x->len += rlen;
             x->records += id != IPFIX_SET_TEMPLATE;
@@ -250,17 +262,19 @@ static void split_message(struct ipfix_exporter *x, uint32_t now_sec) {
 }
 
 void ipfix_flush(struct ipfix_exporter *x, uint32_t now_sec) {
-    if (!x->len)
+    if (!x->len) {
         return;
+    }
     if (x->len == IPFIX_HDR_LEN) { // the templates went on their own and no record followed
         x->len = 0;
         return;
     }
     close_set(x); // complete the set lengths split_message() reads
-    if (x->len > x->max_len)
+    if (x->len > x->max_len) {
         split_message(x, now_sec);
-    else
+    } else {
         send_message(x, now_sec);
+    }
 }
 
 void ipfix_add(struct ipfix_exporter *x, const struct ipfix_record *rec, uint64_t now_ns, uint32_t now_sec) {
@@ -274,14 +288,16 @@ void ipfix_add(struct ipfix_exporter *x, const struct ipfix_record *rec, uint64_
     const __be16 none = 0;
     uint8_t *p = nullptr;
 
-    if (!x->len)
+    if (!x->len) {
         start_message(x, now_ns, now_sec);
+    }
     if (!fits(x, rlen, id)) {
         ipfix_flush(x, now_sec);
         start_message(x, now_ns, now_sec);
     }
-    if (x->set_id != id)
+    if (x->set_id != id) {
         open_set(x, id);
+    }
 
     p = put_bytes(x->msg + x->len, k->src, alen);
     p = put_bytes(p, k->dst, alen);
@@ -302,6 +318,7 @@ void ipfix_add(struct ipfix_exporter *x, const struct ipfix_record *rec, uint64_
 
     x->len += rlen;
     x->records++;
-    if (!fits(x, IPFIX_REC_V4, IPFIX_TPL_V4))
+    if (!fits(x, IPFIX_REC_V4, IPFIX_TPL_V4)) {
         ipfix_flush(x, now_sec); // full: waiting gains nothing
+    }
 }
