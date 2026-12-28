@@ -27,7 +27,7 @@
 static constexpr int SNDBUF_SIZE = 4 << 20;     ///< socket send buffer, absorbs export bursts
 static constexpr int IPV4_UDP_HDRS = 28;        ///< IPv4 and UDP header bytes in front of an IPFIX message
 static constexpr int IPV6_UDP_HDRS = 48;        ///< IPv6 and UDP header bytes in front of an IPFIX message
-static constexpr size_t TEMPLATE_MSG_MAX = 512; ///< buffer for a template message (IPFIX: 188 bytes)
+static constexpr size_t TEMPLATE_MSG_MAX = 512; ///< buffer for a template message (IPFIX: 188 bytes, with NAT 388)
 
 /* Copy n bytes of src into dst as a string; fails if empty or too long. */
 static int copy_part(char *dst, size_t dstlen, const char *src, size_t n) {
@@ -124,8 +124,7 @@ static ssize_t send_msg(const struct collector *c, const void *msg, size_t len) 
             break;
         }
         ms = (c->wait_until_ns - now + NSEC_PER_MSEC - 1) / NSEC_PER_MSEC;
-        // EINTR is a stop signal: the final export still needs this message.
-        if (poll(&pfd, 1, ms > INT_MAX ? INT_MAX : (int)ms) < 0 && errno != EINTR) {
+        if (poll(&pfd, 1, ms > INT_MAX ? INT_MAX : (int)ms) < 0 && errno != EINTR) { // a stop signal: still send
             return -1;
         }
         n = send(c->fd, msg, len, MSG_DONTWAIT);
@@ -133,7 +132,7 @@ static ssize_t send_msg(const struct collector *c, const void *msg, size_t len) 
     return n;
 }
 
-/* The templates that msg needs: with its sequence number, as the encoder has moved on since it queued msg. */
+/* The templates that msg needs, with its sequence number: the encoder has moved on since. */
 static int send_templates(const struct collector *c, collector_templates_fn templates, void *ctx, const void *msg,
                           size_t len) {
     uint8_t buf[TEMPLATE_MSG_MAX];
@@ -158,9 +157,8 @@ static int export_result(struct collector *c, const void *msg, size_t len, colle
             log_msg("collector %s: port unreachable, the collector is down or restarting", c->name);
         }
         c->refused = true;
-        // While it is still down, the templates draw the next refusal, which this send then reports.
         (void)send_templates(c, templates, ctx, msg, len);
-        n = send_msg(c, msg, len);
+        n = send_msg(c, msg, len); // reports the refusal of the templates if the collector is still down
     }
     if (n < 0) {
         const int err = errno;
@@ -173,8 +171,7 @@ static int export_result(struct collector *c, const void *msg, size_t len, colle
         errno = err;
         return -1;
     }
-    // One message for the end of an outage: the first that went out without a refusal.
-    if (c->failing) {
+    if (c->failing) { // the first message without a refusal ends an outage
         log_msg("collector %s: reachable again, %llu messages not sent", c->name, (unsigned long long)c->failing);
     } else if (c->refused) {
         log_msg("collector %s: reachable again", c->name);
@@ -212,9 +209,7 @@ void collector_export_batch(struct collector *c, struct mmsghdr *msgs, unsigned 
         }
         c->sent += (unsigned)k;
         i += (unsigned)k;
-        // Stopped early: a full buffer, or an error it reported to nobody, maybe a refusal by a
-        // restarted collector. The templates go first again, the next message waits for room.
-        if (i < n) {
+        if (i < n) { // a full buffer, or an error it does not report: maybe a refusal by a restarted collector
             c->templates_due = true;
         }
     }
@@ -238,9 +233,8 @@ int collector_open(const char *spec, char *err, size_t errlen) {
         (void)snprintf(err, errlen, "collector %s: %s", spec, gai_strerror(rc));
         return -1;
     }
-    // Non-blocking: a slow collector stalls the tick only until the collector_export() deadline.
-    // Connected: the route is looked up once, and errors are reported per collector. Every
-    // address is tried: an IPv6 address first in the list may have no route on this host.
+    // Connected: the route is looked up once, and errors are reported per collector. All addresses: the first may be an
+    // IPv6 one without a route on this host.
     for (const struct addrinfo *cur = ai; cur; cur = cur->ai_next) {
         fd = socket(cur->ai_family, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
         if (fd >= 0 && !connect(fd, cur->ai_addr, cur->ai_addrlen)) {
@@ -257,8 +251,7 @@ int collector_open(const char *spec, char *err, size_t errlen) {
         freeaddrinfo(ai);
         return -1;
     }
-    // A large buffer absorbs the burst when many flows end in one tick. SO_SNDBUFFORCE ignores
-    // net.core.wmem_max (needs CAP_NET_ADMIN); SO_SNDBUF is capped by it.
+    // SO_SNDBUF is capped by net.core.wmem_max, SO_SNDBUFFORCE (CAP_NET_ADMIN) is not.
     if (setsockopt(fd, SOL_SOCKET, SO_SNDBUFFORCE, &sndbuf, sizeof(sndbuf))) {
         (void)setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf));
     }

@@ -97,8 +97,7 @@ int control_listen(const char *path, int *lock_fd) {
         return -1;
     }
 
-    // A lock decides whether another tcxflow owns the socket, not a connect() probe: two instances
-    // starting at once could both find the socket stale and take it from each other.
+    // A lock, not a connect() probe: two instances starting at once could both find the socket stale.
     (void)snprintf(lock_path, sizeof(lock_path), "%s.lock", path);
     lock = open(lock_path, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
     if (lock < 0) {
@@ -107,8 +106,7 @@ int control_listen(const char *path, int *lock_fd) {
     if (flock(lock, LOCK_EX | LOCK_NB)) {
         return fail_close(lock, errno == EWOULDBLOCK ? EADDRINUSE : errno);
     }
-    // With the lock held, no other tcxflow uses a socket left at the path. Another program might
-    // (the configuration names its socket): it is deleted only if nobody answers there.
+    // No other tcxflow uses a socket left here, but another program might: deleted only if nobody answers.
     if (!lstat(path, &st)) {
         if (!S_ISSOCK(st.st_mode)) {
             return fail_close(lock, EEXIST);
@@ -125,7 +123,7 @@ int control_listen(const char *path, int *lock_fd) {
     if (fd < 0) {
         return fail_close(lock, errno);
     }
-    old_mask = umask(0177); // socket file mode 0600: the counters reveal traffic, so root only
+    old_mask = umask(0177); // mode 0600: the counters reveal traffic
     if (bind(fd, (const struct sockaddr *)&sa, sizeof(sa)) || listen(fd, 8)) {
         const int err = errno;
 
@@ -139,16 +137,14 @@ int control_listen(const char *path, int *lock_fd) {
 }
 
 int control_accept(int listen_fd, char *cmd, size_t cmdlen) {
-    // Non-blocking: a client that stops reading gets a cut-off reply instead of stalling the exporter.
-    const int fd = accept4(listen_fd, nullptr, nullptr, SOCK_CLOEXEC | SOCK_NONBLOCK);
+    const int fd = accept4(listen_fd, nullptr, nullptr, SOCK_CLOEXEC | SOCK_NONBLOCK); // must not stall the exporter
     const uint64_t deadline = clock_ns(CLOCK_MONOTONIC) + (CMD_TIMEOUT_MS * NSEC_PER_MSEC);
     size_t len = 0;
 
     if (fd < 0) {
         return -1;
     }
-    // One deadline for the whole command: a slow client must not hold up the exporter.
-    while (len + 1 < cmdlen && !memchr(cmd, '\n', len)) {
+    while (len + 1 < cmdlen && !memchr(cmd, '\n', len)) { // one deadline for the whole command, not for every read
         const uint64_t now = clock_ns(CLOCK_MONOTONIC);
         struct pollfd pfd = {.fd = fd, .events = POLLIN};
         ssize_t n = 0;
@@ -197,11 +193,9 @@ int control_request(const char *path, const char *cmd, FILE *out) {
         }
     }
     (void)close(fd);
-    // tcxflow always answers: no reply at all comes from something else at the path.
-    if (!n && !received) {
+    if (!n && !received) { // tcxflow always answers: something else is at the path
         errno = ENODATA;
         return -1;
     }
-    // A failed write (full disk, closed pipe) must not look like success to a script.
-    return n < 0 || ferror(out) || fflush(out) ? -1 : 0;
+    return n < 0 || ferror(out) || fflush(out) ? -1 : 0; // a full disk must not look like success to a script
 }

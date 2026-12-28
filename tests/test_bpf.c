@@ -4,12 +4,12 @@
  * @file test_bpf.c
  * @brief BPF program tests: hand-built packets through BPF_PROG_TEST_RUN
  *
- * Loads the embedded BPF program like the daemon does, feeds it packets with
- * bpf_prog_test_run_opts() and checks the flow maps and statistics. Needs root
- * (CAP_BPF + CAP_NET_ADMIN) but no interfaces: `sudo make test-bpf`.
+ * Loads the embedded BPF program like the daemon does, feeds it packets and checks the flow maps and statistics. Needs
+ * root (CAP_BPF, CAP_NET_ADMIN) but no interfaces: `sudo make test-bpf`.
  */
 
 #include <arpa/inet.h>
+#include <errno.h> // IWYU pragma: keep (EOPNOTSUPP)
 #include <fcntl.h>
 #include <linux/bpf.h>
 #include <linux/bpf_common.h>
@@ -39,8 +39,7 @@ static constexpr int LO_IFINDEX = 1;        // BPF_PROG_TEST_RUN runs the progra
 
 static struct meter m;
 
-/* ------------------------------------------------------------------ */
-/* Packet builder                                                     */
+// ---- Packet builder ----
 
 struct pkt {
     uint8_t data[256];
@@ -135,8 +134,7 @@ static void udp(struct pkt *p, uint16_t sport, uint16_t dport, size_t payload) {
     put_zero(p, payload);
 }
 
-/* ------------------------------------------------------------------ */
-/* Running the program and reading the result                         */
+// ---- Running the program and reading the result ----
 
 /* Run one packet through the ingress or egress program. */
 static void run_gso(const struct pkt *p, enum flow_dir dir, uint32_t gso_segs, uint32_t gso_size,
@@ -188,8 +186,7 @@ static uint64_t stat(enum flow_stat idx) {
     return st[idx];
 }
 
-/* ------------------------------------------------------------------ */
-/* Tests                                                              */
+// ---- Tests ----
 
 static void test_ipv4_tcp() {
     struct pkt p;
@@ -210,7 +207,7 @@ static void test_ipv4_tcp() {
     CHECK_EQ(seen[0].key.in_if, LO_IFINDEX);
     CHECK_EQ(seen[0].key.out_if, 0);
     CHECK_EQ(seen[0].key.vlan, 0); // untagged
-    CHECK_EQ(seen[0].key.pad, 0);
+    CHECK_EQ(seen[0].key.conn, 0);
     (void)inet_pton(AF_INET, "192.0.2.1", addr);
     CHECK(memcmp(seen[0].key.src, addr, 4) == 0);
     CHECK_EQ(seen[0].val.packets, 1);
@@ -391,10 +388,7 @@ static void test_ipv6_fragments() {
     CHECK_EQ(seen[1 - first].val.bytes, 40 + 8 + 32);
 }
 
-/*
- * RFC 8200 asks receivers to accept chains longer than recommended: counted without ports, with
- * the header where parsing stopped as the protocol.
- */
+/* RFC 8200: receivers accept longer chains. Counted without ports, with the header where parsing stopped. */
 static void test_ipv6_long_extension_chain() {
     struct pkt p;
 
@@ -416,7 +410,7 @@ static void test_ipv6_long_extension_chain() {
 static void test_vlan_tag_in_packet() {
     struct pkt p;
 
-    eth(&p, 0x8100); // e.g. the inner tag of a QinQ frame
+    eth(&p, 0x8100); // such as the inner tag of a QinQ frame
     put16(&p, 200);
     put16(&p, 0x0800);
     ipv4(&p, 17, 0, 0, 8 + 50);
@@ -527,10 +521,7 @@ static void set16(struct pkt *p, size_t off, uint16_t v) {
 
 static constexpr size_t IP_TOT_LEN = 14 + 2; // offset of iphdr.tot_len in an Ethernet frame
 
-/*
- * Lengths that contradict the header or the frame: counted as malformed, never as a flow, and
- * nothing is read from the padding behind the IP length.
- */
+/* Lengths that contradict the header or the frame: malformed, never a flow with fields from the padding. */
 static void test_malformed_packets() {
     const uint64_t trunc = stat(STAT_TRUNC);
     struct pkt p;
@@ -581,8 +572,8 @@ static void test_malformed_packets() {
 static constexpr size_t UDP_LEN = 14 + 20 + 4; // offset of udphdr.len behind Ethernet and IPv4
 
 /*
- * The UDP length: below 8 or beyond the IP payload, the kernel drops the datagram. 0 in IPv6
- * stands for a jumbogram, a first fragment's covers all fragments, and bytes behind it count.
+ * UDP lengths below 8 or beyond the IP payload are malformed. 0 in IPv6 stands for a jumbogram, that of a first
+ * fragment covers all fragments, and bytes behind it count.
  */
 static void test_udp_length() {
     const uint64_t trunc = stat(STAT_TRUNC);
@@ -802,9 +793,8 @@ static void loopback_datagram(uint16_t port) {
 }
 
 /*
- * A tcx program already on the hook that ends the chain (TCX_PASS, as Cilium's do) must not hide
- * the packets from tcxflow, which attaches in front of it. Real interfaces, so in a network
- * namespace of its own: only the test's datagram crosses its loopback device.
+ * A tcx program already on the hook that ends the chain (TCX_PASS, as Cilium's do) must not hide packets from tcxflow.
+ * In a network namespace of its own: only the test's datagram crosses its loopback device.
  */
 static void test_attach_before_other_programs() {
     const struct bpf_insn pass[] = {
@@ -856,6 +846,80 @@ static void test_map_full() {
     CHECK_EQ(stat(STAT_FULL_PKTS) - lost, 76);
 }
 
+/*
+ * With nat, the program passes the verifier and counts as without it. It must not load silently without the kernel's
+ * lookup, in the nf_conntrack module: no flow would ever look translated.
+ */
+static void test_nat() {
+    const bool conntrack = !access("/sys/module/nf_conntrack", F_OK);
+    const struct meter plain = m;
+    struct pkt p;
+    const int err = meter_open(&m, MAX_FLOWS, true);
+
+    CHECK_EQ(err, conntrack ? 0 : -EOPNOTSUPP);
+    if (!err) {
+        eth(&p, 0x0800);
+        ipv4(&p, 17, 0, 0, 8);
+        udp(&p, 1, 2, 0);
+        run(&p, FLOW_DIR_IN, 0, 0);
+        run(&p, FLOW_DIR_IN, 0, 0);
+        run(&p, FLOW_DIR_OUT, 0, 0);
+        eth(&p, 0x86dd);
+        ipv6(&p, 6, 0, 20);
+        tcp(&p, 1, 2, 0x02, 0);
+        run(&p, FLOW_DIR_OUT, 0, 0);
+        drain();
+        CHECK_EQ(n_seen, 3);
+        for (int i = 0; i < n_seen; i++) {
+            CHECK_EQ(seen[i].val.packets, seen[i].key.dir == FLOW_DIR_IN ? 2 : 1);
+            CHECK_EQ(seen[i].val.nat.state, FLOW_NAT_UNKNOWN); // no such connection
+        }
+        // Pings with two identifiers and errors about packets of two connections: a flow each.
+        for (uint16_t i = 0; i < 16; i++) {
+            const enum flow_dir dir = i & 1U ? FLOW_DIR_OUT : FLOW_DIR_IN;
+            const bool v4 = i & 2U;
+            const bool error = i & 4U;
+            const uint16_t id = 1000 + (i >> 3);
+            const uint16_t quote = v4 ? 20 + 8 : 40 + 8;
+            const uint16_t len = (uint16_t)(error ? 8 + quote : 8);
+
+            eth(&p, v4 ? 0x0800 : 0x86dd);
+            if (v4) {
+                ipv4(&p, 1, 0, 0, len);
+            } else {
+                ipv6(&p, 58, 0, len);
+            }
+            if (error) {
+                put16(&p, v4 ? 0x0303 : 0x0104); // port unreachable
+            } else {
+                put16(&p, v4 ? 0x0800 : 0x8000); // echo request
+            }
+            put16(&p, 0);
+            put16(&p, error ? 0 : id);
+            put16(&p, 0);
+            if (error && v4) {
+                ipv4(&p, 17, 0, 0, 8);
+            } else if (error) {
+                ipv6(&p, 17, 0, 8);
+            }
+            if (error) {
+                udp(&p, id, 53, 0);
+            }
+            run(&p, dir, 0, 0);
+            run(&p, dir, 0, 0);
+        }
+        drain();
+        CHECK_EQ(n_seen, 16);
+        for (int i = 0; i < n_seen; i++) {
+            CHECK_EQ(seen[i].val.packets, 2);
+            CHECK(seen[i].key.conn != 0);
+            CHECK_EQ(seen[i].val.nat.state, FLOW_NAT_UNKNOWN);
+        }
+        meter_close(&m);
+    }
+    m = plain;
+}
+
 int main() {
     int err = 0;
 
@@ -864,7 +928,7 @@ int main() {
         return 1;
     }
     meter_set_verbose(false);
-    err = meter_open(&m, MAX_FLOWS);
+    err = meter_open(&m, MAX_FLOWS, false);
     if (err) {
         (void)fprintf(stderr, "test_bpf: cannot load the BPF program: %s\n", strerror(-err));
         return 1;
@@ -896,6 +960,7 @@ int main() {
     RUN_TEST(test_drain_error);
     RUN_TEST(test_map_full);
     RUN_TEST(test_attach_before_other_programs);
+    RUN_TEST(test_nat);
     meter_close(&m);
     return test_summary();
 }

@@ -40,10 +40,7 @@ void meter_set_verbose(bool verbose) {
     (void)libbpf_set_print(libbpf_log);
 }
 
-/*
- * Point active[0] at flows[idx]. The kernel runs synchronize_rcu() before an update of an
- * array of maps returns: no program still writes to the previous map afterwards.
- */
+/* Point active[0] at flows[idx]. The update returns after synchronize_rcu(): no program still writes to the other. */
 static int set_active(struct meter *m, uint32_t idx) {
     const __u32 zero = 0;
     const int err =
@@ -56,7 +53,15 @@ static int set_active(struct meter *m, uint32_t idx) {
     return 0;
 }
 
-int meter_open(struct meter *m, uint32_t max_flows) {
+/* libbpf loads the program without its weak functions too, silently, and every flow would look untranslated: ask it. */
+static bool nat_available(const struct meter *m) {
+    uint8_t frame[64] = {};
+    LIBBPF_OPTS(bpf_test_run_opts, opts, .data_in = frame, .data_size_in = sizeof(frame), .repeat = 1);
+
+    return !bpf_prog_test_run_opts(bpf_program__fd(m->skel->progs.tcxflow_nat_available), &opts) && opts.retval == 1;
+}
+
+int meter_open(struct meter *m, uint32_t max_flows, bool nat) {
     int err = 0;
 
     memset(m, 0, sizeof(*m));
@@ -64,8 +69,7 @@ int meter_open(struct meter *m, uint32_t max_flows) {
     if (m->ncpus <= 0) {
         return m->ncpus ? m->ncpus : -EINVAL;
     }
-    // Allocated once: the statistics are read every second for months, without malloc churn.
-    m->percpu = calloc((size_t)m->ncpus, sizeof(*m->percpu));
+    m->percpu = calloc((size_t)m->ncpus, sizeof(*m->percpu)); // once, not for every reading
     if (!m->percpu) {
         return -ENOMEM;
     }
@@ -79,8 +83,15 @@ int meter_open(struct meter *m, uint32_t max_flows) {
     if (!err) {
         err = bpf_map__set_max_entries(m->skel->maps.flows1, max_flows);
     }
+    m->skel->rodata->nat_enabled = nat;
+    if (!err) {
+        err = bpf_map__set_autocreate(m->skel->maps.echoes, nat);
+    }
     if (!err) {
         err = tcxflow_bpf__load(m->skel);
+    }
+    if (!err && nat && !nat_available(m)) {
+        err = -EOPNOTSUPP;
     }
     if (err) {
         meter_close(m);
@@ -98,10 +109,7 @@ int meter_open(struct meter *m, uint32_t max_flows) {
     return 0;
 }
 
-/*
- * In front of the programs already on the hook: one that ends the chain (TCX_PASS, a drop or a
- * redirect, as Cilium's programs do) would hide the packets from the meter otherwise. tcxflow
- * returns TCX_NEXT, so the programs behind it still see every packet.
+/* In front: a program that ends the chain (TCX_PASS, drop, redirect, as Cilium's do) would hide packets from tcxflow.
  */
 struct bpf_link *meter_attach(const struct meter *m, int ifindex, enum flow_dir dir) {
     LIBBPF_OPTS(bpf_tcx_opts, opts, .flags = BPF_F_BEFORE);
@@ -138,9 +146,7 @@ int meter_drain(const struct meter *m, int idx, meter_flow_fn fn, void *ctx) {
         __u32 n = DRAIN_BATCH;
 
         err = bpf_map_lookup_and_delete_batch(m->flows_fd[idx], in, &batch, keys, vals, &n, nullptr);
-        // The kernel reports a count only on success and at the end of the map (-ENOENT). After
-        // any other error, n still holds the buffer size and the buffers the flows of the
-        // previous call: passing them on would count those flows twice.
+        // After any other error, n and the buffers are those of the previous call: its flows would count twice.
         if (err && err != -ENOENT) {
             return err;
         }
@@ -155,7 +161,6 @@ int meter_drain(const struct meter *m, int idx, meter_flow_fn fn, void *ctx) {
 
 int meter_stats(const struct meter *m, uint64_t out[STAT_MAX]) {
     const __u32 zero = 0;
-    // Sizes checked by libbpf: a per-CPU value has to be read for every possible CPU at once.
     const int err = bpf_map__lookup_elem(m->skel->maps.stats, &zero, sizeof(zero), m->percpu,
                                          (size_t)m->ncpus * sizeof(*m->percpu), 0);
 

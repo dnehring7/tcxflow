@@ -11,6 +11,9 @@ FILE_PATTERNS          = *.c *.h
 USE_MDFILE_AS_MAINPAGE = README.md
 MARKDOWN_ID_STYLE      = GITHUB
 OPTIMIZE_OUTPUT_FOR_C  = YES
+JAVADOC_AUTOBRIEF      = YES # the first sentence, for the lists
+MAX_INITIALIZER_LINES  = 3   # hides the bodies of long macros, whose comments and line breaks do not survive
+AUTOLINK_IGNORE_WORDS  = LICENSE collector config # words in the README, no links; before 1.13, just a warning
 HAVE_DOT               = NO
 
 # Every public entity is documented; the next undocumented one fails `make docs`.
@@ -19,8 +22,7 @@ EXTRACT_STATIC         = NO
 WARN_IF_UNDOCUMENTED   = YES
 WARN_NO_PARAMDOC       = YES
 
-# Attributes and libbpf section names are not part of the documented API; the map
-# definitions are hidden with @cond in tcxflow.bpf.c.
+# Attributes and libbpf section names are not part of the API; @cond hides the map definitions in tcxflow.bpf.c.
 MACRO_EXPANSION        = YES
 EXPAND_ONLY_PREDEF     = YES
 PREDEFINED             = "__always_inline=" "SEC(x)="

@@ -15,11 +15,11 @@
 #include "config.h"
 #include "flow.h"
 
-// Masking needs a power of two; at most half full keeps the probe chains short.
+// A power of two for masking, at most half full for short probe chains.
 static_assert((IFACE_MAP_SIZE & (IFACE_MAP_SIZE - 1)) == 0 && IFACE_MAP_SIZE >= 2 * CONFIG_MAX_IFACES,
               "IFACE_MAP_SIZE");
 
-/* Called for every drained flow: a hash lookup instead of a scan over up to 64 interfaces. */
+/* Called for every drained flow: no scan over up to 64 interfaces. */
 static struct iface_slot *slot_of(struct iface_table *t, unsigned ifindex) {
     unsigned h = ifindex & (IFACE_MAP_SIZE - 1);
 

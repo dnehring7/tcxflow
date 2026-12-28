@@ -7,7 +7,7 @@
 #   make dev              strict build of tcxflow and the tests: every warning is an error
 #   make test             unit tests (no root needed)
 #   sudo make test-bpf    BPF program tests via BPF_PROG_TEST_RUN (root)
-#   sudo make test-e2e    end-to-end test in network namespaces (root, nfdump, iperf3)
+#   sudo make test-e2e    end-to-end test in network namespaces (root, nfdump, iperf3, nftables)
 #   sudo make test-all    all three
 #   make indent           format the sources with clang-format
 #   make check-indent     fail if a source is not formatted
@@ -19,16 +19,13 @@
 #   sudo make uninstall   remove the binary and the systemd unit
 #   make clean            remove everything the build created
 #
-# Needs a C23 compiler (GCC >= 14 or Clang >= 19), Clang >= 19 for the BPF program, libbpf >= 1.5
-# and bpftool (the oldest supported distribution, Debian 13, has exactly these).
+# Needs GCC >= 14 or Clang >= 19 (C23), Clang >= 19 for the BPF program, libbpf >= 1.5 and bpftool, as in Debian 13.
 #
-# Variables: DEV_WARNINGS=1 (what `make dev` sets), SANITIZE=address (ASan + UBSan),
-# CFLAGS, CPPFLAGS, LDFLAGS (the packager's; tcxflow adds its own flags separately),
-# PREFIX, SBINDIR, UNITDIR, SYSCONFDIR, DESTDIR, CC, CLANG, BPFTOOL, PKG_CONFIG, CLANG_FORMAT,
-# CLANG_TIDY, SHELLCHECK, NJOBS.
+# Variables: DEV_WARNINGS=1 (what `make dev` sets), SANITIZE=address (ASan + UBSan), CFLAGS, CPPFLAGS, LDFLAGS (the
+# packager's; tcxflow adds its own), PREFIX, SBINDIR, UNITDIR, SYSCONFDIR, DESTDIR, CC, CLANG, BPFTOOL, PKG_CONFIG,
+# CLANG_FORMAT, CLANG_TIDY, SHELLCHECK, NJOBS.
 
-# The release version without the "v" of its tag (vX.Y.Z), as tarballs and packages use it; that
-# of HEAD, which dist packs, not of an uncommitted edit.
+# The release version without the "v" of its tag; that of HEAD, which dist packs, not of an uncommitted edit.
 VERSION = $(shell git show HEAD:src/util.h | sed -n 's/^\#define TCXFLOW_VERSION "v\([^"]*\)".*/\1/p')
 
 PREFIX     ?= /usr/local
@@ -38,29 +35,24 @@ SYSCONFDIR ?= /etc
 
 PKG_CONFIG   ?= pkg-config
 CLANG        ?= clang
-# In /usr/sbin, which is not in the PATH of ordinary users on Debian.
+# /usr/sbin is not in the PATH of ordinary users on Debian.
 BPFTOOL      ?= $(shell command -v bpftool 2>/dev/null || echo /usr/sbin/bpftool)
 CLANG_FORMAT ?= clang-format
 CLANG_TIDY   ?= clang-tidy
 SHELLCHECK   ?= shellcheck
 NJOBS        ?= $(shell nproc 2>/dev/null || echo 1)
 
-# ------------------------------------------------------------
-# Compiler flags
-# ------------------------------------------------------------
-# CFLAGS, CPPFLAGS and LDFLAGS are the packager's (environment or command line, e.g.
-# make CFLAGS="$RPM_OPT_FLAGS"); what tcxflow itself needs is kept separately in TCX_*.
+# ---- Compiler flags ----
+# CFLAGS, CPPFLAGS and LDFLAGS are the packager's (make CFLAGS="$RPM_OPT_FLAGS"); tcxflow's own are in TCX_*.
 CFLAGS        ?= -O2 -g
 LIBBPF_CFLAGS := $(shell $(PKG_CONFIG) --cflags libbpf 2>/dev/null)
 TCX_CFLAGS     = -std=gnu23 -Wall -Wextra
-# build/ holds the BPF skeleton that bpftool generates: a system directory to the compiler, so
-# that the warnings of generated code do not fail the strict build.
+# build/ holds bpftool's skeleton: a system directory, so that generated code cannot fail the strict build.
 TCX_CPPFLAGS   = -D_GNU_SOURCE -Isrc -isystem build $(LIBBPF_CFLAGS) \
                  -DCONFIG_DEFAULT_PATH=\"$(SYSCONFDIR)/tcxflow/tcxflow.conf\"
 LDLIBS         = $(shell $(PKG_CONFIG) --libs libbpf 2>/dev/null || echo -lbpf)
 
-# BPF: the bpf target has no system include directories; those of the host, as clang reports
-# them, include Debian's multiarch directory with the asm/ headers (as libbpf-bootstrap does).
+# The bpf target has no system include directories: those of the host, for asm/ in Debian's multiarch directory.
 # Instruction set v4 (clang's default: v1 up to 19, v3 since 20) needs Linux 6.6, which tcx needs anyway.
 BPF_INCLUDES := $(shell $(CLANG) -v -E - </dev/null 2>&1 | \
                   sed -n '/<...> search starts here:/,/End of search list./{ s| \(/.*\)|-idirafter \1|p }')
@@ -68,8 +60,7 @@ BPF_CFLAGS    = -std=gnu23 -O2 -g -Wall -target bpf -mcpu=v4 -Isrc $(LIBBPF_CFLA
 
 CC_IS_CLANG := $(shell $(CC) -dM -E -x c /dev/null 2>/dev/null | grep -q __clang__ && echo 1)
 
-# Strict build (`make dev`, or DEV_WARNINGS=1 on any target): lenient by default, so a newer
-# compiler never breaks a distribution build. GCC additionally runs its static analyzer.
+# Strict build (`make dev`), GCC with its static analyzer: not the default, or a newer compiler could break a package.
 DEV_WARNINGS ?= 0
 ifeq ($(DEV_WARNINGS),1)
 COMMON_WARN = -Werror -Wall -Wextra -Wshadow -Wconversion -Wsign-conversion -Wcast-qual -Wpointer-arith \
@@ -91,7 +82,7 @@ endif
 BPF_CFLAGS += $(COMMON_WARN)
 endif
 
-# Sanitizers: `make SANITIZE=address` (AddressSanitizer + UndefinedBehaviorSanitizer)
+# `make SANITIZE=address`: AddressSanitizer and UndefinedBehaviorSanitizer
 SANITIZE ?=
 ifeq ($(SANITIZE),address)
 SAN_CFLAGS  = -O1 -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=undefined
@@ -100,9 +91,7 @@ else ifneq ($(SANITIZE),)
 $(error SANITIZE must be address or empty)
 endif
 
-# ------------------------------------------------------------
-# Sources / targets
-# ------------------------------------------------------------
+# ---- Sources and targets ----
 SRCS      = src/main.c src/daemon.c src/config.c src/collector.c src/control.c \
             src/ipfix.c src/cache.c src/meter.c src/util.c src/vlan.c src/iface.c
 HEADERS   = $(wildcard src/*.h)
@@ -120,7 +109,7 @@ BPF_TEST_OBJS = build/meter.o build/util.o
 
 .PHONY: all dev test test-bpf test-e2e test-all indent check-indent lint check docs dist install uninstall clean FORCE
 
-# A recipe that fails (bpftool writing the skeleton to stdout) leaves no half-written target behind.
+# A failed recipe leaves no half-written target behind (bpftool writes the skeleton to stdout).
 .DELETE_ON_ERROR:
 
 all: tcxflow
@@ -131,8 +120,7 @@ dev:
 build:
 	@mkdir -p build
 
-# Every object depends on the flags it was built with: switching between `make`, `make dev`
-# and SANITIZE=address rebuilds everything, instead of linking objects built with other flags.
+# Every object depends on its flags: switching between `make`, `make dev` and SANITIZE=address rebuilds everything.
 BUILD_FLAGS = $(COMPILE) / $(LINK) $(LDLIBS) / $(CLANG) $(BPF_CFLAGS) / $(BPFTOOL)
 
 # Compared by the shell: minimal container images have no cmp.
@@ -146,14 +134,12 @@ tcxflow: $(OBJS)
 build/%.o: src/%.c build/.flags | build
 	$(COMPILE) -MMD -MP -c $< -o $@
 
-# bpftool's static linker drops the DWARF debug information and keeps BTF, which CO-RE and the
-# verifier's line info need: half the size for the copy embedded in tcxflow.
+# bpftool's linker drops the DWARF and keeps the BTF, which CO-RE and the verifier need: half the size in tcxflow.
 $(BPF_OBJ): src/tcxflow.bpf.c src/flow.h build/.flags | build
 	$(CLANG) $(BPF_CFLAGS) -c $< -o build/tcxflow.tmp.bpf.o
 	$(BPFTOOL) gen object $@ build/tcxflow.tmp.bpf.o
 
-# The skeleton embeds the BPF object and names its programs and maps: meter.c refers to them by
-# member, so a renamed map fails the build, not the start of the daemon.
+# The skeleton embeds the BPF object, with its programs and maps as members: a renamed one fails the build.
 $(SKEL): $(BPF_OBJ)
 	$(BPFTOOL) gen skeleton $< name tcxflow_bpf > $@
 
@@ -161,18 +147,15 @@ build/meter.o: $(SKEL)
 
 -include $(OBJS:.o=.d)
 
-# ------------------------------------------------------------
-# Tests
-# ------------------------------------------------------------
+# ---- Tests ----
 build/test_unit: tests/test_unit.c tests/test.h $(UNIT_OBJS) $(HEADERS) build/.flags
 	$(LINK) $(TCX_CPPFLAGS) $(CPPFLAGS) $< $(UNIT_OBJS) -Wl,--wrap=sendmmsg -o $@
 
 build/test_bpf: tests/test_bpf.c tests/test.h $(BPF_TEST_OBJS) $(HEADERS) build/.flags
 	$(LINK) $(TCX_CPPFLAGS) $(CPPFLAGS) $< $(BPF_TEST_OBJS) -o $@ $(LDLIBS)
 
-# The BPF program as ordinary C: tests/native comes first, so its bpf/bpf_helpers.h replaces
-# libbpf's. The BPF-only pragma and attribute mean nothing here, and the maps libbpf needs as
-# global definitions are just that.
+# The BPF program as ordinary C: tests/native comes first, so its bpf/bpf_helpers.h replaces libbpf's. The BPF-only
+# pragma and attribute mean nothing here, and the maps are undeclared global variables.
 NATIVE_FLAGS = -Itests/native $(TCX_CPPFLAGS) $(CPPFLAGS) -Wno-unknown-pragmas -Wno-attributes \
                -Wno-missing-variable-declarations
 build/test_bpf_native: tests/test_bpf_native.c tests/test.h src/tcxflow.bpf.c tests/native/bpf/bpf_helpers.h \
@@ -191,9 +174,7 @@ test-e2e: tcxflow
 
 test-all: test test-bpf test-e2e
 
-# ------------------------------------------------------------
-# Formatting and static analysis
-# ------------------------------------------------------------
+# ---- Formatting and static analysis ----
 FORMAT_SRCS = $(wildcard src/*.c src/*.h tests/*.c tests/*.h tests/native/bpf/*.h)
 
 indent:
@@ -229,8 +210,7 @@ lint:
 	@$(CLANG_TIDY) $< --quiet -- $(TCX_CPPFLAGS) $(CPPFLAGS) -std=gnu23
 	@touch $@
 
-# On the error path of bpftool's skeleton code, the analyzer takes libbpf (a system header) for not
-# freeing what it is handed and reports a leak: that one check is off for meter.c, which uses it.
+# The analyzer reports a false leak in bpftool's skeleton code (libbpf frees it): that check is off for meter.c.
 .lint/src/meter.stamp: src/meter.c $(SKEL) $(HEADERS) .clang-tidy Makefile
 	@mkdir -p $(dir $@)
 	@$(CLANG_TIDY) $< --quiet --checks=-clang-analyzer-unix.Malloc -- $(TCX_CPPFLAGS) $(CPPFLAGS) -std=gnu23
@@ -253,14 +233,12 @@ check: check-indent lint
 	@$(MAKE) --no-print-directory dev
 	@$(MAKE) --no-print-directory DEV_WARNINGS=1 test
 
-# ------------------------------------------------------------
-# Documentation, packaging, installation
-# ------------------------------------------------------------
+# ---- Documentation, packaging, installation ----
 docs:
 	@command -v doxygen >/dev/null 2>&1 || { echo "doxygen not found"; exit 1; }
 	@doxygen && echo "Doxygen documentation written to docs/html/index.html"
 
-# The committed tree only: no build output, no local files .gitignore hides (rpmbuild -ta takes it as is).
+# The committed tree only, without build output and ignored files; rpmbuild -ta takes it as is.
 dist:
 	@git archive --prefix=tcxflow-$(VERSION)/ -o ../tcxflow-$(VERSION).tar.gz HEAD
 	@echo "Distribution package created as ../tcxflow-$(VERSION).tar.gz"

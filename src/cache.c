@@ -7,6 +7,7 @@
 
 #include "cache.h"
 
+#include <endian.h>
 #include <errno.h> // IWYU pragma: keep (EINVAL, ENOMEM, ENOSPC)
 #include <stdbit.h>
 #include <stddef.h>
@@ -19,29 +20,57 @@
 #include "ipfix.h"
 
 static constexpr uint32_t FIRST_CAPACITY = 1024;           ///< entries allocated on first use; doubled whenever full
+static constexpr uint32_t CHAIN_MAX = 32;                  ///< no chain gets this long by chance (below 1 in 10^35)
 static constexpr uint16_t TCP_FIN = 0x01;                  ///< TCP FIN flag
 static constexpr uint16_t TCP_RST = 0x04;                  ///< TCP RST flag
 static constexpr uint16_t TCP_FIN_RST = TCP_FIN | TCP_RST; ///< FIN or RST: the connection ended
 
-// The key is hashed in 8-byte words: its size must stay a multiple of 8.
-static_assert(sizeof(struct flow_key) % sizeof(uint64_t) == 0, "flow_key size");
+static_assert(sizeof(struct flow_key) % sizeof(uint64_t) == 0, "flow_key size"); // hashed in 8-byte words
+
+static uint64_t rotl(uint64_t x, unsigned n) { return (x << n) | (x >> (64 - n)); }
+
+static void sip_round(uint64_t v[4]) {
+    v[0] += v[1];
+    v[2] += v[3];
+    v[1] = rotl(v[1], 13) ^ v[0];
+    v[3] = rotl(v[3], 16) ^ v[2];
+    v[0] = rotl(v[0], 32) + v[3];
+    v[2] += v[1];
+    v[3] = rotl(v[3], 21) ^ v[0];
+    v[1] = rotl(v[1], 17) ^ v[2];
+    v[2] = rotl(v[2], 32);
+}
+
+static void sip_word(uint64_t v[4], uint64_t word) {
+    v[3] ^= word;
+    sip_round(v);
+    v[0] ^= word;
+}
 
 /*
- * splitmix64-style mixing of the key words. Keys that differ in a single port or address
- * byte must land in different buckets, since flood traffic often varies just one field.
- * The random per-process seed keeps an attacker who controls the flow keys (spoofed
- * packets) from computing keys that all share one bucket and turn lookups into list scans.
+ * SipHash-1-3 with a random key: anyone can choose flow keys by sending packets, and with a multiplicative hash, seeded
+ * or not, could put them all into one bucket. No branch and no memory access here depends on the seed, so the time
+ * tells nothing about it. That of a lookup can tell which flows share a bucket: hence CHAIN_MAX.
  */
 static uint32_t hash_key(const struct flow_cache *c, const struct flow_key *key) {
-    uint64_t h = c->seed;
+    uint64_t v[4] = {
+        c->seed[0] ^ 0x736f6d6570736575ULL,
+        c->seed[1] ^ 0x646f72616e646f6dULL,
+        c->seed[0] ^ 0x6c7967656e657261ULL,
+        c->seed[1] ^ 0x7465646279746573ULL,
+    };
     uint64_t word = 0;
 
     for (size_t i = 0; i < sizeof(*key); i += sizeof(word)) {
         memcpy(&word, (const uint8_t *)key + i, sizeof(word));
-        h = (h ^ word) * 0xbf58476d1ce4e5b9ULL;
-        h ^= h >> 31;
+        sip_word(v, le64toh(word));
     }
-    return (uint32_t)(h ^ (h >> 32));
+    sip_word(v, (uint64_t)sizeof(*key) << 56);
+    v[2] ^= 0xff;
+    for (int i = 0; i < 3; i++) {
+        sip_round(v);
+    }
+    return (uint32_t)(v[0] ^ v[1] ^ v[2] ^ v[3]);
 }
 
 /* The link of entry i in a list; which of its two links depends on the list. */
@@ -89,14 +118,12 @@ int cache_init(struct flow_cache *c, uint32_t n_buckets, uint32_t limit, const s
     c->export_fn = export_fn;
     c->ctx = ctx;
     c->batch_min_ns = UINT64_MAX;
-    // Empty before anything can fail: the caller still expires (and destroys) a cache whose
-    // initialisation failed.
-    c->free_list = CACHE_NIL;
+    c->free_list = CACHE_NIL; // empty before anything can fail: the caller still expires and destroys the cache
     c->idle = c->fin = c->age = (struct cache_list){CACHE_NIL, CACHE_NIL};
     if (!n_buckets || n_buckets > UINT32_MAX / 2 + 1) { // stdc_bit_ceil() would wrap to 0
         return -EINVAL;
     }
-    if (getentropy(&c->seed, sizeof(c->seed))) {
+    if (getentropy(c->seed, sizeof(c->seed))) {
         return -errno;
     }
     c->limit = limit;
@@ -116,9 +143,8 @@ void cache_destroy(struct flow_cache *c) {
 }
 
 /*
- * Double the bucket array so chains stay short (load factor <= 1). Each chain splits in two in
- * order, so the oldest entries stay first. A failed allocation is not an error: lookups only get
- * slower, so the cache keeps working under memory pressure.
+ * Double the buckets so that chains stay short (load factor <= 1). Each chain splits in order: the oldest entries stay
+ * first. Without memory, lookups only get slower.
  */
 static void grow_buckets(struct flow_cache *c) {
     const uint32_t n = c->n_buckets * 2;
@@ -146,10 +172,7 @@ static void grow_buckets(struct flow_cache *c) {
     c->n_buckets = n;
 }
 
-/*
- * Freed entries are reused first, so memory only grows up to the largest number of flows
- * ever cached at once, which cache_add() bounds by limit: no growth over months of runtime.
- */
+/* Freed entries are reused first: memory grows only up to the most flows ever cached at once, at most the limit. */
 static int alloc_entry(struct flow_cache *c, uint32_t *idx) {
     if (c->free_list != CACHE_NIL) {
         *idx = c->free_list;
@@ -159,7 +182,7 @@ static int alloc_entry(struct flow_cache *c, uint32_t *idx) {
     if (c->used == c->capacity) {
         uint32_t cap = c->capacity ? c->capacity * 2 : FIRST_CAPACITY;
 
-        if (cap > c->limit) { // more entries than the limit can never be in use at once
+        if (cap > c->limit) { // more can never be in use at once
             cap = c->limit > c->used ? c->limit : c->used + 1;
         }
         struct flow_entry *e = c->grow_failed ? nullptr : realloc(c->entries, (size_t)cap * sizeof(*e));
@@ -192,6 +215,17 @@ static uint8_t end_reason(const struct flow_entry *e, uint64_t now_ns, const str
     return 0;
 }
 
+/* Why a record cannot go on, 0 if it can: another host has got the port, or may have; nothing is booked on a guess. */
+static uint8_t nat_changed(const struct flow_nat *old, const struct flow_nat *now) {
+    if (old->state != FLOW_NAT_DONE && now->state != FLOW_NAT_DONE) {
+        return 0;
+    }
+    if (old->state == FLOW_NAT_UNKNOWN || now->state == FLOW_NAT_UNKNOWN) {
+        return IPFIX_END_FORCED;
+    }
+    return memcmp(old, now, sizeof(*old)) != 0 ? IPFIX_END_DETECTED : 0;
+}
+
 /* Export entry i and give it back: out of its bucket chain, both lists, onto the free list. */
 static void evict(struct flow_cache *c, uint32_t i, uint8_t reason) {
     struct flow_entry *e = &c->entries[i];
@@ -213,6 +247,7 @@ int cache_add(struct flow_cache *c, const struct flow_key *key, const struct flo
     const uint32_t b = hash_key(c, key) & (c->n_buckets - 1);
     struct flow_entry *e = nullptr;
     uint32_t prev = CACHE_NIL;
+    uint32_t chain = 0;
     uint32_t i = 0;
 
     if (!c->bucket) { // cache_init() failed
@@ -224,28 +259,26 @@ int cache_add(struct flow_cache *c, const struct flow_key *key, const struct flo
     if (val->last_ns > c->batch_max_ns) {
         c->batch_max_ns = val->last_ns;
     }
-    for (i = c->bucket[b]; i != CACHE_NIL; prev = i, i = c->entries[i].next) {
+    for (i = c->bucket[b]; i != CACHE_NIL; prev = i, i = c->entries[i].next, chain++) {
         uint8_t reason = 0;
 
         e = &c->entries[i];
         if (memcmp(&e->key, key, sizeof(*key)) != 0) {
             continue;
         }
-        // The flow ended before this interval began (a gap longer than the timeout, or a new
-        // connection on the same ports after FIN): the record ends there, even though no expiry
-        // run came in between to notice.
+        // Ended before this interval (a gap, or new connection on the ports after FIN), but not expired yet.
         reason = end_reason(e, val->first_ns, &c->policy);
+        if (!reason) {
+            reason = nat_changed(&e->nat, &val->nat);
+        }
         if (reason) {
             evict(c, i, reason);
             break;
         }
-        // Moving the flow to the tail of its idle list keeps that list sorted by last update.
-        list_remove(c, idle_list_of(c, e), i);
-        // Intervals can come out of order (stop() drains both maps): the record starts with the
-        // earliest one, and so do the ECN bits of its first packet.
-        if (val->first_ns < e->first_ns) {
+        list_remove(c, idle_list_of(c, e), i); // back to its tail below: sorted by last update
+        if (val->first_ns < e->first_ns) {     // out of order: stop() drains both maps
             e->first_ns = val->first_ns;
-            e->ecn = val->ecn;
+            e->ecn = (uint8_t)val->ecn;
         }
         if (val->last_ns > e->last_ns) {
             e->last_ns = val->last_ns;
@@ -253,6 +286,9 @@ int cache_add(struct flow_cache *c, const struct flow_key *key, const struct flo
         e->packets += val->packets;
         e->bytes += val->bytes;
         e->tcp_flags = (uint16_t)(e->tcp_flags | val->tcp_flags);
+        if (e->nat.state == FLOW_NAT_UNKNOWN && val->nat.state != FLOW_NAT_UNKNOWN) { // else it is the same
+            e->nat = val->nat;
+        }
         e->batch = c->batch;
         list_push_tail(c, idle_list_of(c, e), i);
         return 0;
@@ -260,8 +296,11 @@ int cache_add(struct flow_cache *c, const struct flow_key *key, const struct flo
     for (i = prev == CACHE_NIL ? c->bucket[b] : c->entries[prev].next; i != CACHE_NIL; i = c->entries[i].next) {
         prev = i; // after an eviction: the rest of the chain
     }
-    // A bound, so that a flood of spoofed sources cannot make the daemon grow without limit.
-    if (c->count >= c->limit) {
+    if (c->count >= c->limit) { // spoofed sources must not make the daemon grow without bound
+        return -ENOSPC;
+    }
+    // Someone has found flows that share a bucket, by timing. Without memory for more buckets, chains may be long.
+    if (chain >= CHAIN_MAX && c->count <= c->n_buckets) {
         return -ENOSPC;
     }
     if (alloc_entry(c, &i)) {
@@ -274,11 +313,10 @@ int cache_add(struct flow_cache *c, const struct flow_key *key, const struct flo
     e->packets = val->packets;
     e->bytes = val->bytes;
     e->tcp_flags = (uint16_t)val->tcp_flags;
-    e->ecn = val->ecn;
+    e->ecn = (uint8_t)val->ecn;
+    e->nat = val->nat;
     e->batch = c->batch;
-    // Appended, not pushed: evict() then finds the oldest entries at the front of their chains
-    // instead of walking past newer ones, a cache miss each.
-    e->next = CACHE_NIL;
+    e->next = CACHE_NIL; // appended, not pushed: evict() finds the oldest first, each step is a cache miss
     *(prev == CACHE_NIL ? &c->bucket[b] : &c->entries[prev].next) = i;
     list_push_tail(c, idle_list_of(c, e), i);
     list_push_tail(c, &c->age, i);
@@ -288,10 +326,7 @@ int cache_add(struct flow_cache *c, const struct flow_key *key, const struct flo
     return 0;
 }
 
-/*
- * Export from the head of a time-ordered list until the first flow that has not ended: every
- * flow behind it was updated (or created) later and cannot have ended either.
- */
+/* Export from the head of a list up to the first flow that has not ended: those behind it are younger. */
 static uint32_t expire_list(struct flow_cache *c, struct cache_list *list, uint64_t now_ns) {
     uint32_t exported = 0;
 
@@ -311,9 +346,7 @@ static uint32_t expire_list(struct flow_cache *c, struct cache_list *list, uint6
 uint32_t cache_expire(struct flow_cache *c, uint64_t now_ns, bool force) {
     uint32_t exported = 0;
 
-    // Under memory pressure, growing is tried again once per expiry run (once per second), not for
-    // every new flow.
-    c->grow_failed = false;
+    c->grow_failed = false; // without memory, growing is tried again once per second, not for every new flow
     if (force) {
         while (c->age.head != CACHE_NIL) {
             evict(c, c->age.head, IPFIX_END_FORCED);
@@ -350,9 +383,8 @@ static int by_time(const void *a, const void *b, void *arg) {
 }
 
 /*
- * Sort the tail of a list that the current batch pushed: everything in front of it is older
- * (earlier batches), so the whole list is in time order again. A batch number that recurs after
- * 256 batches can pull an older entry into the sort; it is sorted along, which does no harm.
+ * Sort what the current batch pushed to the tail of a list: all in front of it is older. A batch number that recurs
+ * after 256 batches can pull in an older entry, which does no harm.
  */
 static void sort_batch(struct flow_cache *c, struct cache_list *list, bool by_first) {
     struct sort_ctx ctx = {.entries = c->entries, .by_first = by_first};
@@ -364,9 +396,8 @@ static void sort_batch(struct flow_cache *c, struct cache_list *list, bool by_fi
         before = link_of(c, list, before)->prev;
         n++;
     }
-    // Without memory to sort, ended flows can only wait a little longer behind younger ones.
     idx = n > 1 ? malloc(n * sizeof(*idx)) : nullptr;
-    if (!idx) {
+    if (!idx) { // no memory: ended flows wait a little longer behind younger ones
         return;
     }
     for (uint32_t i = list->tail, k = n; k > 0; i = link_of(c, list, i)->prev) {

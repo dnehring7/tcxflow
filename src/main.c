@@ -4,10 +4,10 @@
  * @file main.c
  * @brief Command line: run the exporter, or query the running one
  *
- *   tcxflow [OPTIONS]                 run the exporter (default command)
- *   tcxflow [OPTIONS] stats           counters of the running exporter
- *   tcxflow [OPTIONS] interfaces      metered interfaces and their traffic
- *   tcxflow [OPTIONS] check           validate the configuration
+ *     tcxflow [OPTIONS] [run]         run the exporter (default command)
+ *     tcxflow [OPTIONS] stats         counters of the running exporter
+ *     tcxflow [OPTIONS] interfaces    metered interfaces and their traffic
+ *     tcxflow [OPTIONS] check         validate the configuration
  */
 
 #include <errno.h>
@@ -23,6 +23,7 @@
 #include "meter.h"
 #include "util.h"
 
+/** Exit status; 2: wrong command line. */
 enum { EXIT_OK = 0, EXIT_ERROR = 1, EXIT_USAGE = 2 };
 
 /** A configuration option given on the command line, applied after the configuration file. */
@@ -58,6 +59,7 @@ static void usage(FILE *out) {
                   "      --observation-domain ID   IPFIX observation domain id (%u)\n"
                   "      --template-refresh SEC    send the IPFIX templates at least every SEC seconds (%u)\n"
                   "      --export-interval SEC     send a partly filled IPFIX message after SEC seconds (%u)\n"
+                  "      --nat on|off              export the addresses before and after NAT (off)\n"
                   "  -s, --socket PATH             control socket (%s)\n"
                   "\n"
                   "Other options:\n"
@@ -102,22 +104,15 @@ static int cmd_query(const char *socket_path, const char *cmd) {
     return EXIT_OK;
 }
 
-/**
- * Parse the command line, load the configuration and run the command.
- *
- * @param argc  argument count
- * @param argv  arguments
- * @return 0 on success, 1 on errors, 2 on a usage error
- */
-int main(int argc, char **argv) {
+/** Parse the command line, load the configuration and run the command. @return exit status */
+int main(int argc /**< argument count */, char **argv /**< arguments */) {
     static const struct option other[] = {
         {"config", required_argument, nullptr, 'c'},
         {"verbose", no_argument, nullptr, 'v'},
         {"version", no_argument, nullptr, 'V'},
         {"help", no_argument, nullptr, 'h'},
     };
-    // The configuration options, then the others; the last entry stays zero (end of the table).
-    static struct option options[CONFIG_N_OPTIONS + (sizeof(other) / sizeof(other[0])) + 1];
+    static struct option options[CONFIG_N_OPTIONS + (sizeof(other) / sizeof(other[0])) + 1]; // the last stays zero
     static struct config cfg;
     static struct cli_option cli[256];
     const char *config_path = nullptr;
@@ -180,9 +175,8 @@ int main(int argc, char **argv) {
         return EXIT_USAGE;
     }
 
-    // Configuration file first, command line options on top. Interfaces or collectors on the
-    // command line skip the default file: a quick manual test must not add to the interfaces
-    // and collectors of the installed service.
+    // The command line on top of the file. With interfaces or collectors there, the default file is not read: a quick
+    // test must not add to the installed service's.
     config_init(&cfg);
     if (!config_path && !cli_targets && !access(CONFIG_DEFAULT_PATH, F_OK)) {
         config_path = CONFIG_DEFAULT_PATH;

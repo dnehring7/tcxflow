@@ -36,8 +36,7 @@
 #include "util.h"
 #include "vlan.h"
 
-/* ------------------------------------------------------------------ */
-/* Helpers                                                            */
+// ---- Helpers ----
 
 static int parse_config(struct config *cfg, const char *text, char *err, size_t errlen) {
     char *copy = strdup(text);
@@ -109,8 +108,7 @@ static size_t find_set(int m, uint16_t set_id) {
     return 0;
 }
 
-/* ------------------------------------------------------------------ */
-/* Configuration                                                      */
+// ---- Configuration ----
 
 static void test_config_defaults() {
     struct config cfg;
@@ -187,6 +185,7 @@ static void test_config_errors() {
         {"max-flows 100\n", "max-flows must be a number from 1024"},
         {"observation-domain 4294967296\n", "must be a number"},
         {"export-interval 61\n", "export-interval must be a number from 0 to 60"},
+        {"nat yes\n", "nat must be on or off"},
         {"netns relative/path\n", "netns must be a name or an absolute path"},
         {"socket run/x.sock\n", "socket must be an absolute path"},
     };
@@ -201,6 +200,18 @@ static void test_config_errors() {
             (void)fprintf(stderr, "    case %zu: error \"%s\" does not contain \"%s\"\n", i, err, cases[i].message);
         }
     }
+}
+
+static void test_config_nat() {
+    struct config cfg;
+    char err[256] = "";
+
+    config_init(&cfg);
+    CHECK(!cfg.nat); // off by default
+    CHECK_EQ(parse_config(&cfg, "nat on\n", err, sizeof(err)), 0);
+    CHECK(cfg.nat);
+    CHECK_EQ(config_set(&cfg, "nat", "off", err, sizeof(err)), 0); // the command line has the last word
+    CHECK(!cfg.nat);
 }
 
 /* The command line offers config_options: each must be implemented, and nothing else accepted. */
@@ -267,8 +278,7 @@ static void test_config_validate() {
     CHECK_EQ(config_validate(&cfg, err, sizeof(err)), 0);
 }
 
-/* ------------------------------------------------------------------ */
-/* Collector addresses                                                */
+// ---- Collector addresses ----
 
 static void test_collector_split() {
     static const struct {
@@ -383,10 +393,7 @@ static void test_collector_export_after_refused() {
     (void)close(c.fd);
 }
 
-/*
- * A message that could not be sent may have carried the templates: they precede the next one,
- * to this collector only. Another one that keeps refusing does not change what a healthy one gets.
- */
+/* A message not sent may have carried the templates: they precede the next one, to this collector only. */
 static void test_collector_templates_after_failure() {
     struct collector bad = {.name = "bad", .fd = -1};
     struct collector good = {.name = "good", .fd = -1};
@@ -517,8 +524,8 @@ static void expect_strs(int rx, const char *const *want, int n) {
 }
 
 /*
- * A batch goes out as single messages would: the templates first when due, and after a refusal by
- * a restarted collector, the templates and the refused message again, then the rest.
+ * A batch goes out as single messages would: the templates first when due, and after a refusal by a restarted
+ * collector, the templates and the refused message again, then the rest.
  */
 static void test_collector_batch() {
     static const char *const first[] = {"T", "0", "1", "2"};
@@ -587,9 +594,8 @@ static void drain_all([[maybe_unused]] int sig) {
 }
 
 /*
- * A batch into a full send buffer: the first call sends 3 messages (a timer that already drained the
- * buffer cannot make all fit), the templates go first again, then every message arrives, once and
- * in order. No second process: the timer drains the buffer while the sender waits.
+ * A batch into a full send buffer: the first call sends 3 messages, the templates go first again, then every message
+ * arrives, once and in order. A timer drains the buffer while the sender waits.
  */
 static void test_collector_batch_full_buffer() {
     struct sigaction sa = {.sa_handler = drain_all}; // no SA_RESTART: poll() returns
@@ -647,8 +653,8 @@ static size_t ipfix_templates(void *ctx, unsigned index, uint8_t *buf, size_t le
 }
 
 /*
- * Datagrams on rx: the captured messages first .. first + n - 1, unchanged and in order, and in
- * between template messages with the sequence number of the message after them. Returns those.
+ * Datagrams on rx: the captured messages first .. first + n - 1, unchanged and in order. Returns the template messages
+ * in between, which have the sequence number of the message after them.
  */
 static int expect_queued(int rx, int first, int n) {
     struct pollfd pfd = {.fd = rx, .events = POLLIN};
@@ -671,9 +677,8 @@ static int expect_queued(int rx, int first, int n) {
 }
 
 /*
- * Templates sent to recover a collector precede a queued message, encoded before the encoder
- * counted the later ones: they carry its sequence number. Both template layouts; at the start,
- * after a short batch and after a refusal; a second collector gets the queue unchanged.
+ * Templates that recover a collector carry the sequence number of the queued message they precede. Both layouts; at the
+ * start, after a short batch and after a refusal; a second collector gets the queue unchanged.
  */
 static void test_collector_template_seq() {
     const struct flow_key key = make_key(4, 17, 1, 2);
@@ -692,7 +697,7 @@ static void test_collector_template_seq() {
         char err[256];
         unsigned n = 0;
 
-        ipfix_init(&x, 7, TPL_REFRESH_NS, 0, capture, nullptr);
+        ipfix_init(&x, 7, false, TPL_REFRESH_NS, 0, capture, nullptr);
         ipfix_set_max_len(&x, limits[l]);
         n_msgs = 0;
         for (int i = 0; i < records[l]; i++) {
@@ -813,10 +818,7 @@ static int unix_listen(const char *path) {
     return fd;
 }
 
-/*
- * The socket of another program at the configured path is in use, not stale: tcxflow must not
- * take it over. And whatever answers there without a reply is no tcxflow.
- */
+/* Another program's socket at the path is not stale: tcxflow must not take it over, nor take it for a tcxflow. */
 static void test_control_foreign_socket() {
     char dir[] = "/tmp/tcxflow-test.XXXXXX";
     char sock[64];
@@ -970,8 +972,7 @@ static void test_vlan_parse() {
     }
 }
 
-/* ------------------------------------------------------------------ */
-/* IPFIX encoder                                                      */
+// ---- IPFIX encoder ----
 
 static void test_ipfix_message_layout() {
     struct ipfix_exporter x;
@@ -994,7 +995,7 @@ static void test_ipfix_message_layout() {
     size_t data = 0;
 
     n_msgs = 0;
-    ipfix_init(&x, 42, TPL_REFRESH_NS, 0, capture, nullptr);
+    ipfix_init(&x, 42, false, TPL_REFRESH_NS, 0, capture, nullptr);
     ipfix_add(&x, &rec, 1000, 1760000005);
     CHECK_EQ(n_msgs, 0); // nothing is sent before the flush
     ipfix_flush(&x, 1760000005);
@@ -1062,7 +1063,7 @@ static void test_ipfix_vlan_ingress() {
 
     key.dir = FLOW_DIR_IN;
     n_msgs = 0;
-    ipfix_init(&x, 1, TPL_REFRESH_NS, 0, capture, nullptr);
+    ipfix_init(&x, 1, false, TPL_REFRESH_NS, 0, capture, nullptr);
     ipfix_add(&x, &rec, 0, 0);
     ipfix_flush(&x, 0);
     data = find_set(0, IPFIX_TPL_V4);
@@ -1084,7 +1085,7 @@ static void test_ipfix_icmp_and_ipv6() {
     size_t off = 0;
 
     n_msgs = 0;
-    ipfix_init(&x, 0, TPL_REFRESH_NS, 0, capture, nullptr);
+    ipfix_init(&x, 0, false, TPL_REFRESH_NS, 0, capture, nullptr);
     ipfix_add(&x, &rec, 0, 1);
     rec.key = &v6;
     ipfix_add(&x, &rec, 0, 1);
@@ -1113,13 +1114,189 @@ static void test_ipfix_icmp_and_ipv6() {
     CHECK_EQ(off + 4 + IPFIX_REC_V4, msg_len[0]);
 }
 
+/* The other side of NAT of make_key()'s flow. */
+static struct flow_nat make_nat(int ipver, uint16_t sport, uint16_t dport) {
+    struct flow_nat nat;
+
+    memset(&nat, 0, sizeof(nat));
+    nat.state = FLOW_NAT_DONE;
+    nat.sport = htons(sport);
+    nat.dport = htons(dport);
+    if (ipver == 4) {
+        (void)inet_pton(AF_INET, "10.0.0.7", nat.src);
+        (void)inet_pton(AF_INET, "10.0.0.8", nat.dst);
+    } else {
+        (void)inet_pton(AF_INET6, "fd00::7", nat.src);
+        (void)inet_pton(AF_INET6, "fd00::8", nat.dst);
+    }
+    return nat;
+}
+
+/* Source and destination are those before NAT, the post-NAT fields those after it, in both directions. */
+static void test_ipfix_nat() {
+    for (unsigned i = 0; i < 4; i++) {
+        const int ipver = i & 1U ? 6 : 4;
+        const enum flow_dir dir = i & 2U ? FLOW_DIR_OUT : FLOW_DIR_IN;
+        const uint16_t id = ipver == 4 ? IPFIX_TPL_NAT4 : IPFIX_TPL_NAT6;
+        const size_t alen = ipver == 4 ? 4 : 16;
+        const size_t plain = ipver == 4 ? IPFIX_REC_V4 : IPFIX_REC_V6; // the length without NAT
+        const struct flow_nat nat = make_nat(ipver, 1111, 2222);
+        struct flow_key key = make_key(ipver, FLOW_PROTO_TCP, 40000, 443);
+        const struct ipfix_record rec = {.key = &key, .nat = &nat, .packets = 7, .end_reason = IPFIX_END_IDLE};
+        const struct ipfix_record none = {.key = &key, .packets = 8};
+        const bool out = dir == FLOW_DIR_OUT;
+        struct ipfix_exporter x;
+        const uint8_t *d = nullptr;
+        size_t data = 0;
+
+        key.dir = (uint8_t)dir;
+        n_msgs = 0;
+        ipfix_init(&x, 1, true, TPL_REFRESH_NS, 0, capture, nullptr);
+        ipfix_add(&x, &rec, 0, 0);
+        ipfix_add(&x, &none, 0, 0);
+        ipfix_flush(&x, 0);
+        CHECK_EQ(n_msgs, 1);
+        data = find_set(0, id);
+        CHECK(data != 0);
+        CHECK_EQ(get16(msgs[0] + data + 2), 4 + plain + (2 * alen) + 4);
+        d = msgs[0] + data + 4;
+        CHECK(memcmp(d, out ? nat.src : key.src, alen) == 0);
+        CHECK(memcmp(d + alen, out ? nat.dst : key.dst, alen) == 0);
+        CHECK_EQ(get16(d + (2 * alen)), out ? 1111 : 40000);
+        CHECK_EQ(get16(d + (2 * alen) + 2), out ? 2222 : 443);
+        CHECK_EQ(get64(d + (2 * alen) + 27), 7);
+        CHECK_EQ(d[plain - 1], IPFIX_END_IDLE);
+        d += plain;
+        CHECK(memcmp(d, out ? key.src : nat.src, alen) == 0);
+        CHECK(memcmp(d + alen, out ? key.dst : nat.dst, alen) == 0);
+        CHECK_EQ(get16(d + (2 * alen)), out ? 40000 : 1111);
+        CHECK_EQ(get16(d + (2 * alen) + 2), out ? 443 : 2222);
+
+        // A flow that is not translated keeps the template without NAT, and its own addresses.
+        data = find_set(0, ipver == 4 ? IPFIX_TPL_V4 : IPFIX_TPL_V6);
+        CHECK(data != 0);
+        CHECK_EQ(get16(msgs[0] + data + 2), 4 + plain);
+        CHECK(memcmp(msgs[0] + data + 4, key.src, alen) == 0);
+    }
+}
+
+/* ICMP has no ports on either side of NAT; without nat, no record comes with a template not announced. */
+static void test_ipfix_nat_icmp_and_plain() {
+    const struct flow_nat nat = make_nat(4, 0, 0);
+    struct ipfix_exporter x;
+
+    for (unsigned i = 0; i < 4; i++) {
+        const bool with_nat = i & 1U;
+        struct flow_key key = make_key(4, FLOW_PROTO_ICMP, 0, 0x0800);
+        const struct ipfix_record rec = {.key = &key, .nat = &nat, .packets = 1};
+        const uint8_t *d = nullptr;
+        size_t data = 0;
+
+        key.dir = i & 2U ? FLOW_DIR_OUT : FLOW_DIR_IN;
+        n_msgs = 0;
+        ipfix_init(&x, 1, with_nat, TPL_REFRESH_NS, 0, capture, nullptr);
+        ipfix_add(&x, &rec, 0, 0);
+        ipfix_flush(&x, 0);
+        data = find_set(0, with_nat ? IPFIX_TPL_NAT4 : IPFIX_TPL_V4);
+        CHECK(data != 0);
+        CHECK_EQ(get16(msgs[0] + data + 2), 4 + (with_nat ? IPFIX_REC_NAT4 : IPFIX_REC_V4));
+        d = msgs[0] + data + 4;
+        CHECK(memcmp(d, with_nat && key.dir == FLOW_DIR_OUT ? nat.src : key.src, 4) == 0);
+        CHECK_EQ(get32(d + 8), 0);
+        CHECK_EQ(get16(d + 12), 0x0800); // icmpTypeCodeIPv4
+        CHECK_EQ(with_nat ? get32(d + IPFIX_REC_V4 + 8) : 0, 0);
+    }
+}
+
+/* All four templates as a collector reads them: every record length is the sum of its fields. */
+static void test_ipfix_nat_templates() {
+    static const uint16_t nat_ids[2][4] = {{225, 226, 227, 228}, {281, 282, 227, 228}};
+    static const size_t rec_len[4] = {IPFIX_REC_V4, IPFIX_REC_V6, IPFIX_REC_NAT4, IPFIX_REC_NAT6};
+    struct ipfix_exporter x;
+    uint8_t buf[512];
+    size_t off = IPFIX_HDR_LEN + 4;
+    size_t len = 0;
+
+    ipfix_init(&x, 1, true, TPL_REFRESH_NS, 0, capture, nullptr);
+    len = ipfix_template_message(&x, 0, 5, buf, sizeof(buf));
+    CHECK_EQ(len, IPFIX_HDR_LEN + 4 + (2 * 84) + (2 * 100));
+    CHECK_EQ(get16(buf + 2), len);
+    CHECK_EQ(get16(buf + IPFIX_HDR_LEN + 2), len - IPFIX_HDR_LEN);
+    for (int t = 0; t < 4; t++) {
+        const unsigned n = get16(buf + off + 2);
+        size_t sum = 0;
+
+        CHECK_EQ(get16(buf + off), IPFIX_TPL_V4 + t);
+        CHECK_EQ(n, t < 2 ? 20 : 24);
+        for (unsigned i = 0; i < n; i++) {
+            sum += get16(buf + off + 4 + (i * 4UL) + 2);
+            if (i >= 20) {
+                CHECK_EQ(get16(buf + off + 4 + (i * 4UL)), nat_ids[t - 2][i - 20]);
+            }
+        }
+        CHECK_EQ(sum, rec_len[t]);
+        off += 4 + (n * 4UL);
+    }
+    CHECK_EQ(off, len);
+
+    // One message each if the path MTU has no room for all of them.
+    ipfix_set_max_len(&x, IPFIX_MSG_MIN_NAT);
+    for (unsigned t = 0; t < 4; t++) {
+        CHECK_EQ(ipfix_template_message(&x, t, 5, buf, sizeof(buf)), IPFIX_HDR_LEN + 4 + (t < 2 ? 84 : 100));
+        CHECK_EQ(get16(buf + IPFIX_HDR_LEN + 4), IPFIX_TPL_V4 + t);
+    }
+    CHECK_EQ(ipfix_template_message(&x, 4, 5, buf, sizeof(buf)), 0);
+}
+
+/* The path MTU shrinks while records of all four templates wait: every one arrives, in order. */
+static void test_ipfix_nat_shrunk_pmtu() {
+    static const size_t rec_len[4] = {IPFIX_REC_V4, IPFIX_REC_V6, IPFIX_REC_NAT4, IPFIX_REC_NAT6};
+    static const size_t packets_at[4] = {35, 59, 35, 59};
+    const struct flow_nat nat[2] = {make_nat(4, 1, 2), make_nat(6, 1, 2)};
+    const struct flow_key key[2] = {make_key(4, 17, 1, 2), make_key(6, 17, 1, 2)};
+    struct ipfix_exporter x;
+    uint64_t next = 1;
+    int n_tpl = 0;
+
+    n_msgs = 0;
+    ipfix_init(&x, 1, true, TPL_REFRESH_NS, 0, capture, nullptr);
+    for (uint64_t i = 1; i <= 9; i++) {
+        const struct ipfix_record r = {.key = &key[i % 2], .nat = i % 4 < 2 ? nullptr : &nat[i % 2], .packets = i};
+
+        ipfix_add(&x, &r, 0, 0);
+    }
+    CHECK_EQ(n_msgs, 0);
+    ipfix_set_max_len(&x, IPFIX_MSG_MIN_NAT);
+    ipfix_flush(&x, 0);
+    CHECK(n_msgs > 1 && n_msgs < MAX_MSGS);
+    for (int m = 0; m < n_msgs && m < MAX_MSGS; m++) {
+        CHECK(msg_len[m] <= IPFIX_MSG_MIN_NAT);
+        CHECK_EQ(get32(msgs[m] + 8), next - 1);
+        for (size_t off = IPFIX_HDR_LEN; off < msg_len[m]; off += get16(msgs[m] + off + 2)) {
+            const uint16_t id = get16(msgs[m] + off);
+            const size_t end = off + get16(msgs[m] + off + 2);
+
+            if (id == IPFIX_SET_TEMPLATE) {
+                CHECK_EQ(next, 1); // templates first
+                CHECK_EQ(get16(msgs[m] + off + 4), IPFIX_TPL_V4 + n_tpl++);
+                continue;
+            }
+            for (size_t r = off + 4; r < end; r += rec_len[id - IPFIX_TPL_V4]) {
+                CHECK_EQ(get64(msgs[m] + r + packets_at[id - IPFIX_TPL_V4]), next++);
+            }
+        }
+    }
+    CHECK_EQ(n_tpl, 4);
+    CHECK_EQ(next, 10);
+}
+
 /* The message limit follows the path MTU, within IPFIX_MSG_MIN..IPFIX_MSG_MAX. */
 static void test_ipfix_max_len() {
     struct ipfix_exporter x;
     const struct flow_key key = make_key(4, 17, 1, 2);
     const struct ipfix_record rec = {.key = &key, .packets = 1, .bytes = 100};
 
-    ipfix_init(&x, 1, TPL_REFRESH_NS, 0, capture, nullptr);
+    ipfix_init(&x, 1, false, TPL_REFRESH_NS, 0, capture, nullptr);
     n_msgs = 0;
     ipfix_set_max_len(&x, 300);
     for (int i = 0; i < 30; i++) {
@@ -1136,6 +1313,9 @@ static void test_ipfix_max_len() {
     CHECK_EQ(x.max_len, IPFIX_MSG_UNKNOWN);
     ipfix_set_max_len(&x, 9000);
     CHECK_EQ(x.max_len, IPFIX_MSG_MAX);
+    ipfix_init(&x, 1, true, TPL_REFRESH_NS, 0, capture, nullptr);
+    ipfix_set_max_len(&x, 100);
+    CHECK_EQ(x.max_len, IPFIX_MSG_MIN_NAT);
 }
 
 static void test_ipfix_split_and_sequence() {
@@ -1145,7 +1325,7 @@ static void test_ipfix_split_and_sequence() {
     uint32_t records = 0;
 
     n_msgs = 0;
-    ipfix_init(&x, 0, TPL_REFRESH_NS, 0, capture, nullptr);
+    ipfix_init(&x, 0, false, TPL_REFRESH_NS, 0, capture, nullptr);
     for (int i = 0; i < 50; i++) {
         ipfix_add(&x, &rec, 0, 1);
     }
@@ -1169,7 +1349,7 @@ static void test_ipfix_template_refresh() {
     const struct ipfix_record rec = {.key = &key, .packets = 1, .bytes = 100};
 
     n_msgs = 0;
-    ipfix_init(&x, 0, TPL_REFRESH_NS, 0, capture, nullptr);
+    ipfix_init(&x, 0, false, TPL_REFRESH_NS, 0, capture, nullptr);
     for (unsigned i = 0; i < IPFIX_TPL_REFRESH_MSGS + 1; i++) { // one record per message
         ipfix_add(&x, &rec, i * NSEC_PER_SEC, 1);
         ipfix_flush(&x, 1);
@@ -1187,8 +1367,8 @@ static void test_ipfix_template_refresh() {
 }
 
 /*
- * The templates keep their own deadline, shorter than export-interval here: on their own while no
- * flow ends, after the data waiting, and with the data they started a message with.
+ * The templates keep their own deadline, shorter than export-interval here: on their own while no flow ends, after the
+ * data waiting, and with the data they started a message with.
  */
 static void test_ipfix_refresh_idle() {
     struct ipfix_exporter x;
@@ -1196,7 +1376,7 @@ static void test_ipfix_refresh_idle() {
     const struct ipfix_record rec = {.key = &key, .packets = 1, .bytes = 100};
 
     n_msgs = 0;
-    ipfix_init(&x, 7, 30 * NSEC_PER_SEC, 60 * NSEC_PER_SEC, capture, nullptr); // template-refresh 30
+    ipfix_init(&x, 7, false, 30 * NSEC_PER_SEC, 60 * NSEC_PER_SEC, capture, nullptr); // template-refresh 30
     ipfix_add(&x, &rec, 10 * NSEC_PER_SEC, 1);
     ipfix_flush(&x, 1);
     CHECK_EQ(n_msgs, 1);
@@ -1231,7 +1411,7 @@ static void test_ipfix_tick_wait() {
     const struct ipfix_record rec = {.key = &key, .packets = 1};
 
     n_msgs = 0;
-    ipfix_init(&x, 1, 86400 * NSEC_PER_SEC, 10 * NSEC_PER_SEC, capture, nullptr);
+    ipfix_init(&x, 1, false, 86400 * NSEC_PER_SEC, 10 * NSEC_PER_SEC, capture, nullptr);
     ipfix_tick(&x, 0, 0); // the initial templates
     CHECK_EQ(n_msgs, 1);
     ipfix_add(&x, &rec, 1'200'000'000, 1); // in a tick that ran 200 ms late
@@ -1248,8 +1428,8 @@ static void test_ipfix_tick_wait() {
 }
 
 /*
- * A path MTU too small for the templates and a record: the templates go in messages of their
- * own, one per template below 188 bytes, and every message fits. A full one is sent at once.
+ * A path MTU too small for the templates and a record: the templates go in messages of their own, one each below 188
+ * bytes, and every message fits. A full one is sent at once.
  */
 static void test_ipfix_small_pmtu() {
     struct ipfix_exporter x;
@@ -1257,16 +1437,16 @@ static void test_ipfix_small_pmtu() {
     const struct flow_key k6 = make_key(6, 17, 1, 2);
     const struct ipfix_record r4 = {.key = &k4, .packets = 1};
     const struct ipfix_record r6 = {.key = &k6, .packets = 1};
-    const size_t limits[] = {228, IPFIX_MSG_MIN};
+    const size_t limits[] = {228, 128, IPFIX_MSG_MIN};
 
     for (size_t l = 0; l < sizeof(limits) / sizeof(limits[0]); l++) {
         const int tpl_msgs = limits[l] >= IPFIX_HDR_LEN + 4 + (2 * (4 + (20 * 4))) ? 1 : 2;
 
         n_msgs = 0;
-        ipfix_init(&x, 1, TPL_REFRESH_NS, 0, capture, nullptr);
+        ipfix_init(&x, 1, false, TPL_REFRESH_NS, 0, capture, nullptr);
         ipfix_set_max_len(&x, limits[l]);
         ipfix_add(&x, &r4, 0, 0);
-        CHECK_EQ(x.len != 0, limits[l] > IPFIX_MSG_MIN); // room for another IPv4 record?
+        CHECK_EQ(x.len != 0, limits[l] >= IPFIX_HDR_LEN + 4 + (2 * IPFIX_REC_V4)); // room for another?
         ipfix_add(&x, &r6, 0, 0);
         CHECK_EQ(x.len, 0); // no room left: sent without a flush
         CHECK(n_msgs >= tpl_msgs + 1);
@@ -1284,10 +1464,7 @@ static void test_ipfix_small_pmtu() {
     }
 }
 
-/*
- * The path MTU shrinks while templates and mixed sets wait in a message: sent by a flush or by the
- * next record, they arrive in messages that fit, templates first, every record once and in order.
- */
+/* The path MTU shrinks while a message waits: it arrives in ones that fit, templates first, every record in order. */
 static void test_ipfix_shrunk_pmtu() {
     struct ipfix_exporter x;
     const struct flow_key k4 = make_key(4, 17, 1, 2);
@@ -1298,7 +1475,7 @@ static void test_ipfix_shrunk_pmtu() {
         uint64_t next = 1;
 
         n_msgs = 0;
-        ipfix_init(&x, 1, TPL_REFRESH_NS, 0, capture, nullptr);
+        ipfix_init(&x, 1, false, TPL_REFRESH_NS, 0, capture, nullptr);
         for (uint64_t i = 1; i <= n; i++) {
             const struct ipfix_record r = {.key = i % 3 ? &k4 : &k6, .packets = i}; // v4, v4, v6, ...
 
@@ -1334,7 +1511,7 @@ static void test_ipfix_template_message() {
     struct ipfix_exporter x;
     uint8_t buf[512];
 
-    ipfix_init(&x, 9, TPL_REFRESH_NS, 0, capture, nullptr);
+    ipfix_init(&x, 9, false, TPL_REFRESH_NS, 0, capture, nullptr);
     CHECK_EQ(ipfix_template_message(&x, 0, 5, buf, sizeof(buf)), IPFIX_HDR_LEN + 4 + (2 * 84));
     CHECK_EQ(get32(buf + 4), 5);  // export time
     CHECK_EQ(get32(buf + 12), 9); // observation domain
@@ -1348,8 +1525,7 @@ static void test_ipfix_template_message() {
     CHECK_EQ(ipfix_template_message(&x, 2, 5, buf, sizeof(buf)), 0);
 }
 
-/* ------------------------------------------------------------------ */
-/* Flow cache                                                         */
+// ---- Flow cache ----
 
 static constexpr int MAX_EXPORTED = 8;
 static struct {
@@ -1580,10 +1756,6 @@ static void model_collect([[maybe_unused]] void *ctx, const struct flow_entry *e
     }
 }
 
-/*
- * O(1) expiry must decide exactly like looking at every flow: random updates, FIN/RST and
- * expiry over 300 ticks, compared with a brute-force model after every tick.
- */
 /* The same rules as the cache: whether model flow k has ended at now. */
 static bool model_ended(int k, uint64_t now) {
     return model[k].cached &&
@@ -1651,9 +1823,8 @@ static void test_cache_matches_brute_force() {
 }
 
 /*
- * Flows of one drained interval enter the lists in drain order, not timestamp order. A flow
- * whose timeout has passed can wait behind a younger one of the same interval, but never longer
- * than that interval: by then the younger one has expired as well.
+ * Flows of one interval enter the lists in drain order. One that has ended can wait behind a younger one of the same
+ * interval, but never longer than that interval: by then the younger one has ended as well.
  */
 static void test_cache_expiry_delay_bounded() {
     struct flow_cache c;
@@ -1720,6 +1891,159 @@ static void test_cache_port_reuse() {
     cache_destroy(&c);
 }
 
+/* What the lookup told about a flow is kept; another mapping is another internal host's connection. */
+static void test_cache_nat() {
+    struct flow_cache c;
+    const struct flow_key k = make_key(4, 17, 40000, 53);
+    struct flow_val val = {.first_ns = 1, .last_ns = 1, .packets = 1};
+
+    CHECK_EQ(cache_init(&c, 16, 16, &policy, collect, nullptr), 0);
+    n_exported = 0;
+    CHECK_EQ(cache_add(&c, &k, &val), 0); // not known yet
+    val.nat = make_nat(4, 1111, 53);
+    CHECK_EQ(cache_add(&c, &k, &val), 0);
+    CHECK_EQ(cache_add(&c, &k, &val), 0);
+    CHECK_EQ(n_exported, 1);
+    CHECK_EQ(exported[0].reason, IPFIX_END_FORCED);
+    CHECK_EQ(exported[0].entry.packets, 1);
+    CHECK_EQ(exported[0].entry.nat.state, FLOW_NAT_UNKNOWN);
+    val.nat = make_nat(4, 2222, 53); // the same external port for another internal one
+    CHECK_EQ(cache_add(&c, &k, &val), 0);
+    CHECK_EQ(n_exported, 2);
+    CHECK_EQ(exported[1].reason, IPFIX_END_DETECTED);
+    CHECK_EQ(exported[1].entry.packets, 2);
+    CHECK_EQ(ntohs(exported[1].entry.nat.sport), 1111);
+    val.nat = (struct flow_nat){};
+    CHECK_EQ(cache_add(&c, &k, &val), 0);
+    CHECK_EQ(n_exported, 3);
+    CHECK_EQ(exported[2].reason, IPFIX_END_FORCED);
+    CHECK_EQ(exported[2].entry.packets, 1);
+    CHECK_EQ(ntohs(exported[2].entry.nat.sport), 2222);
+    (void)cache_expire(&c, 2, true);
+    CHECK_EQ(n_exported, 4);
+    CHECK_EQ(exported[3].entry.packets, 1);
+    CHECK_EQ(exported[3].entry.nat.state, FLOW_NAT_UNKNOWN);
+    // "Not translated" names no host: it goes with an unknown interval, but not with a mapping.
+    CHECK_EQ(cache_add(&c, &k, &val), 0);
+    val.nat.state = FLOW_NAT_NONE;
+    CHECK_EQ(cache_add(&c, &k, &val), 0);
+    val.nat = (struct flow_nat){};
+    CHECK_EQ(cache_add(&c, &k, &val), 0);
+    CHECK_EQ(n_exported, 4);
+    val.nat = make_nat(4, 1111, 53);
+    CHECK_EQ(cache_add(&c, &k, &val), 0);
+    CHECK_EQ(n_exported, 5);
+    CHECK_EQ(exported[4].reason, IPFIX_END_DETECTED);
+    CHECK_EQ(exported[4].entry.packets, 3);
+    cache_destroy(&c);
+}
+
+/*
+ * Addresses that share a few buckets of a multiplicative hash, whatever its seed: words that differ in the top bits
+ * alone stay so when multiplied, and the next word cancels that. With SipHash they spread like any others.
+ */
+static void test_cache_crafted_keys() {
+    struct flow_cache c;
+    const struct flow_val val = {.first_ns = 1, .last_ns = 1, .packets = 1};
+    uint32_t count = 0;
+    uint32_t longest = 0;
+
+    CHECK_EQ(cache_init(&c, 16, UINT32_MAX, &policy, count_only, &count), 0);
+    for (uint32_t i = 0; i < 16384; i++) {
+        struct flow_key key = make_key(6, 17, 1, 53);
+        const uint64_t low = (uint64_t)(i & 0x7f) << 57;
+        uint64_t word[2];
+
+        memcpy(word, key.dst, sizeof(word));
+        word[0] ^= (uint64_t)(i >> 7) << 57;
+        word[1] = low ^ (low >> 31);
+        memcpy(key.dst, word, sizeof(word));
+        CHECK_EQ(cache_add(&c, &key, &val), 0);
+    }
+    CHECK_EQ(c.count, 16384);
+    for (uint32_t b = 0; b < c.n_buckets; b++) {
+        uint32_t n = 0;
+
+        for (uint32_t i = c.bucket[b]; i != CACHE_NIL; i = c.entries[i].next) {
+            n++;
+        }
+        longest = n > longest ? n : longest;
+    }
+    CHECK(longest < 32); // 7 to 9 for random keys
+    cache_destroy(&c);
+}
+
+/* The hash is SipHash-1-3, as published: values from OpenSSL for the key 00 01 .. 0f. */
+static void test_cache_hash_reference() {
+    static const uint32_t want[2] = {0x243c6d75, 0x9d9548ed}; // for the 56 bytes 00 01 .. 37, and for 38 .. 6f
+    const struct flow_val val = {.first_ns = 1, .last_ns = 1, .packets = 1};
+
+    for (uint32_t k = 0; k < 2; k++) {
+        struct flow_cache c;
+        uint8_t bytes[sizeof(struct flow_key)];
+        struct flow_key key;
+
+        for (size_t i = 0; i < sizeof(bytes); i++) {
+            bytes[i] = (uint8_t)((k * sizeof(bytes)) + i);
+        }
+        memcpy(&key, bytes, sizeof(key));
+        CHECK_EQ(cache_init(&c, 1U << 20, 16, &policy, collect, nullptr), 0);
+        c.seed[0] = 0x0706050403020100ULL;
+        c.seed[1] = 0x0f0e0d0c0b0a0908ULL;
+        CHECK_EQ(cache_add(&c, &key, &val), 0);
+        CHECK(c.bucket[want[k] & (c.n_buckets - 1)] != CACHE_NIL);
+        cache_destroy(&c);
+    }
+}
+
+/* Flows known to share a bucket, as if found out by timing: their chain stays short, all others are cached as ever. */
+static void test_cache_chain_limit() {
+    struct flow_cache c;
+    struct flow_cache probe;
+    const struct flow_val val = {.first_ns = 1, .last_ns = 1, .packets = 1};
+    struct flow_key same[40];
+    uint32_t refused = 0;
+    uint32_t count = 0;
+    uint32_t n = 0;
+
+    CHECK_EQ(cache_init(&c, 1024, UINT32_MAX, &policy, count_only, &count), 0);
+    CHECK_EQ(cache_init(&probe, 1024, UINT32_MAX, &policy, count_only, &count), 0);
+    memcpy(probe.seed, c.seed, sizeof(c.seed));
+    for (uint32_t i = 0; i < 1U << 20 && n < 40; i++) {
+        same[n] = make_key(4, 17, (uint16_t)i, (uint16_t)(i >> 16));
+        CHECK_EQ(cache_add(&probe, &same[n], &val), 0);
+        n += probe.bucket[0] != CACHE_NIL;
+        (void)cache_expire(&probe, 1, true);
+    }
+    CHECK_EQ(n, 40);
+    for (uint32_t i = 0; i < n; i++) {
+        CHECK_EQ(cache_add(&c, &same[i], &val), i < 32 ? 0 : -ENOSPC);
+    }
+    CHECK_EQ(cache_add(&c, &same[31], &val), 0); // a cached one still adds up
+    CHECK_EQ(c.count, 32);
+    for (uint32_t i = 0; i < 500; i++) {
+        const struct flow_key other = make_key(6, 17, (uint16_t)i, 1);
+
+        refused += cache_add(&c, &other, &val) != 0;
+    }
+    CHECK(refused < 20); // only those in the full bucket, 1 in 1024
+    CHECK_EQ(c.count, 32 + 500 - refused);
+    (void)cache_expire(&c, 1, true);
+    CHECK_EQ(cache_add(&c, &same[39], &val), 0); // room again
+    cache_destroy(&probe);
+    cache_destroy(&c);
+
+    CHECK_EQ(cache_init(&c, 1, UINT32_MAX, &policy, count_only, &count), 0);
+    for (uint32_t i = 0; i < 100; i++) {
+        const struct flow_key key = make_key(4, 17, (uint16_t)i, 1);
+
+        CHECK_EQ(cache_add(&c, &key, &val), 0);
+        c.grow_failed = true; // no memory for more buckets: a long chain, but every flow is cached
+    }
+    CHECK_EQ(c.count, 100);
+    cache_destroy(&c);
+}
+
 /* stop() drains both maps; the newer interval may come first: the record still starts at the older. */
 static void test_cache_older_interval_later() {
     struct flow_cache c;
@@ -1740,10 +2064,7 @@ static void test_cache_older_interval_later() {
     cache_destroy(&c);
 }
 
-/*
- * A map that collected for 10 s (tcxflow stalled) comes in hash order: its batch is sorted, so a
- * flow that ended does not wait behind a younger one.
- */
+/* A map that collected for 10 s (tcxflow stalled) is sorted: a flow that ended does not wait behind a younger one. */
 static void test_cache_delayed_interval() {
     struct flow_cache c;
     const struct flow_key young = make_key(4, 17, 1, 2);
@@ -1786,7 +2107,7 @@ static void test_cache_memory() {
     cache_destroy(&c);
 }
 
-/* A cache whose initialisation failed is empty and usable: stop() still drains into it. */
+/* A cache whose cache_init() failed is empty and usable: stop() still drains into it. */
 static void test_cache_init_failed() {
     struct flow_cache c;
     const struct flow_val val = {.first_ns = 1, .last_ns = 1, .packets = 1};
@@ -1801,8 +2122,7 @@ static void test_cache_init_failed() {
     }
 }
 
-/* ------------------------------------------------------------------ */
-/* Interfaces                                                         */
+// ---- Interfaces ----
 
 /* Colliding slots are probed past, an ifindex is unique, the table is bounded. */
 static void test_iface_table() {
@@ -1858,6 +2178,7 @@ int main() {
     RUN_TEST(test_config_defaults);
     RUN_TEST(test_config_file);
     RUN_TEST(test_config_errors);
+    RUN_TEST(test_config_nat);
     RUN_TEST(test_config_options);
     RUN_TEST(test_config_long_line);
     RUN_TEST(test_config_limits);
@@ -1887,6 +2208,10 @@ int main() {
     RUN_TEST(test_ipfix_shrunk_pmtu);
     RUN_TEST(test_ipfix_template_message);
     RUN_TEST(test_ipfix_max_len);
+    RUN_TEST(test_ipfix_nat);
+    RUN_TEST(test_ipfix_nat_icmp_and_plain);
+    RUN_TEST(test_ipfix_nat_templates);
+    RUN_TEST(test_ipfix_nat_shrunk_pmtu);
     RUN_TEST(test_cache_merge);
     RUN_TEST(test_cache_expire_reasons);
     RUN_TEST(test_cache_growth_and_reuse);
@@ -1896,6 +2221,10 @@ int main() {
     RUN_TEST(test_cache_expiry_delay_bounded);
     RUN_TEST(test_cache_idle_gap);
     RUN_TEST(test_cache_port_reuse);
+    RUN_TEST(test_cache_nat);
+    RUN_TEST(test_cache_crafted_keys);
+    RUN_TEST(test_cache_hash_reference);
+    RUN_TEST(test_cache_chain_limit);
     RUN_TEST(test_cache_older_interval_later);
     RUN_TEST(test_cache_delayed_interval);
     RUN_TEST(test_cache_memory);

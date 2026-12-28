@@ -8,7 +8,7 @@ Docs: README.md. `src/flow.h`: key/value shared with BPF; `src/meter.c` loads it
 - O(1) per packet and flow: no walk over all flows, no per-packet allocation; memory bounded.
 - BPF: always `TCX_NEXT`; headers only via `LOAD()`, checked against the IP length; malformed = `STAT_TRUNC`; bounded loops; `flow_key`/`flow_val` without implicit padding. Benchmark `account()` changes (`bool` costs 2-3 ns/packet).
 - Check every return value, `(void)` to ignore. `[[nodiscard]]` on public functions returning an error or result.
-- Doxygen `@param`/`@return` on public functions. Comments compact, why not what.
+- Doxygen on public functions: `@return`, and each parameter documented on its own line (`///<`, `/**< */` if there is just one). Comments compact, on the same line where they fit into 120 columns, why not what.
 - Every fix gets a regression test: `tests/test_unit.c`, `test_bpf.c`, `test_bpf_native.c` or `e2e.sh`.
 
 ## Conventions

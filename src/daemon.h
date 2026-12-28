@@ -11,18 +11,13 @@
 #include "config.h"
 
 /**
- * Run the exporter until SIGTERM, SIGINT or SIGHUP, until a metered interface or its network
- * namespace disappears, or until the flow maps cannot be drained for a while. Every cached flow
- * is exported before it returns.
+ * Run the exporter until SIGTERM, SIGINT or SIGHUP, or until a metered interface or its namespace disappears or the
+ * flow maps cannot be drained for a while. Every cached flow is exported before it returns.
  *
- * Order of startup: collector sockets and control socket are created first, in the
- * namespace tcxflow was started in; then the BPF program is loaded, tcxflow switches
- * to cfg->netns (if set) and attaches to the interfaces there.
- *
- * @param cfg  validated configuration
- * @return process exit status: 0 after a normal stop; 1 on errors, a vanished interface or
- *         messages of the final export that could not be sent
+ * The sockets are created first, in the namespace tcxflow was started in; then the BPF program is loaded, and tcxflow
+ * enters cfg->netns (if set) and attaches to the interfaces there.
+ * @return exit status: 0, or 1 on errors, a vanished interface or messages of the final export that could not be sent
  */
-[[nodiscard]] int daemon_run(const struct config *cfg);
+[[nodiscard]] int daemon_run(const struct config *cfg /**< validated configuration */);
 
 #endif // TCXFLOW_DAEMON_H

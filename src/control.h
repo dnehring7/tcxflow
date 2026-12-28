@@ -4,8 +4,8 @@
  * @file control.h
  * @brief Control socket: lets "tcxflow stats" and "tcxflow interfaces" query the running exporter
  *
- * Protocol: the client connects to the Unix socket, sends one command line ("stats" or
- * "interfaces"), and reads plain text until the daemon closes the connection.
+ * Protocol: the client connects to the Unix socket, sends one line ("stats" or "interfaces") and reads plain text until
+ * the daemon closes the connection.
  */
 
 #ifndef TCXFLOW_CONTROL_H
@@ -15,36 +15,28 @@
 #include <stdio.h>
 
 /**
- * Create the listening socket at @p path (mode 0600, parent directory created if missing).
- * An exclusive lock on "path.lock" guards it: fails with EADDRINUSE if another tcxflow holds
- * the lock or another program listens at @p path, and with EEXIST if something other than a
- * socket is there. A socket nobody listens on is left over and replaced.
- *
- * @param path     socket path
- * @param lock_fd  receives the lock file descriptor; keep it open as long as the socket
- * @return listening descriptor or -1 (errno set)
+ * Create the listening socket (mode 0600) and, if missing, its parent directory. An exclusive lock on "path.lock"
+ * guards it: a socket nobody listens on is left over and replaced.
+ * @return descriptor, or -1: EADDRINUSE if another tcxflow holds the lock or another program listens there, EEXIST if
+ *         something other than a socket is there
  */
-[[nodiscard]] int control_listen(const char *path, int *lock_fd);
+[[nodiscard]] int control_listen(const char *path, ///< socket path
+                                 int *lock_fd      ///< receives the lock's descriptor; keep it open like the socket
+);
 
 /**
- * Accept one pending client and read its command line, waiting 200 ms at most. The client
- * descriptor is non-blocking.
- *
- * @param listen_fd  descriptor from control_listen()
- * @param cmd        receives the command, without the newline
- * @param cmdlen     size of @p cmd
- * @return client descriptor (reply with dprintf(), then close it) or -1
+ * Accept one pending client and read its command line, waiting 200 ms at most.
+ * @return non-blocking client descriptor (reply with dprintf(), then close it), or -1
  */
-[[nodiscard]] int control_accept(int listen_fd, char *cmd, size_t cmdlen);
+[[nodiscard]] int control_accept(int listen_fd, ///< descriptor from control_listen()
+                                 char *cmd,     ///< receives the command, without the newline
+                                 size_t cmdlen  ///< size of @p cmd
+);
 
-/**
- * Client side: send @p cmd to the daemon at @p path and copy the reply to @p out.
- *
- * @param path  control socket of the daemon
- * @param cmd   "stats" or "interfaces"
- * @param out   receives the reply
- * @return 0 or -1 (errno set; ENODATA: no reply at all, not tcxflow at @p path)
- */
-[[nodiscard]] int control_request(const char *path, const char *cmd, FILE *out);
+/** Client side: send a command and copy the reply. @return 0, or -1 (ENODATA: no reply at all, not tcxflow) */
+[[nodiscard]] int control_request(const char *path, ///< control socket of the daemon
+                                  const char *cmd,  ///< "stats" or "interfaces"
+                                  FILE *out         ///< receives the reply
+);
 
 #endif // TCXFLOW_CONTROL_H

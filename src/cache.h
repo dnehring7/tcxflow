@@ -4,20 +4,16 @@
  * @file cache.h
  * @brief Userspace flow cache: aggregates per-second BPF counters until a flow ends
  *
- * Every operation is O(1) per flow: a chained hash table finds a flow, and three lists kept
- * in time order let cache_expire() stop at the first flow that has not ended, instead of
- * looking at every cached flow once per second:
+ * Every operation is O(1) per flow: a chained hash table finds a flow, and three lists in time order let
+ * cache_expire() stop at the first flow that has not ended:
  *
  * - idle list: flows without TCP FIN/RST, least recently updated first (inactive timeout);
  * - fin list: flows with FIN or RST, least recently updated first (2 s linger);
  * - age list: all flows, oldest first (active timeout).
  *
- * The flows of one drained BPF map come in hash order, so the lists are in time order only up
- * to the time the map collected, normally one second. A map that collected longer (tcxflow
- * stalled) is sorted into place when its batch ends.
- *
- * Entries live in one array and refer to each other by index, so growing the array with
- * realloc() keeps every link valid. Removed entries go onto a free list and are reused.
+ * The flows of a drained BPF map come in hash order, so the lists are in time order only up to the second it collected.
+ * One that collected longer (tcxflow stalled) is sorted when its batch ends. Entries refer to each other by index:
+ * every link stays valid when their array grows.
  */
 
 #ifndef TCXFLOW_CACHE_H
@@ -47,6 +43,7 @@ struct flow_entry {
     uint32_t next;          /**< next entry in the bucket chain or free list */
     struct cache_link idle; /**< place in the idle or fin list */
     struct cache_link age;  /**< place in the age list */
+    struct flow_nat nat;    /**< the other side of NAT; last, as it is rarely read */
 };
 
 /** Head and tail of a list of entries. */
@@ -65,7 +62,7 @@ struct expire_policy {
 /** Receives every flow the cache removes, with its IPFIX flowEndReason. */
 typedef void (*cache_export_fn)(void *ctx, const struct flow_entry *entry, uint8_t reason);
 
-/** The cache. Initialise with cache_init(), release with cache_destroy(). */
+/** The cache, from cache_init() to cache_destroy(). */
 struct flow_cache {
     uint32_t *bucket;            /**< chain heads, CACHE_NIL = empty */
     uint32_t n_buckets;          /**< power of two */
@@ -75,7 +72,7 @@ struct flow_cache {
     uint32_t free_list;          /**< first free entry, CACHE_NIL = none */
     uint32_t count;              /**< flows currently cached */
     uint32_t limit;              /**< flows cached at most */
-    uint64_t seed;               /**< random hash seed */
+    uint64_t seed[2];            /**< random hash key */
     bool grow_failed;            /**< an allocation failed: no new one before the next cache_expire() */
     struct cache_list idle;      /**< flows without FIN/RST, by last update */
     struct cache_list fin;       /**< flows with FIN/RST, by last update */
@@ -92,74 +89,49 @@ constexpr uint32_t CACHE_NIL = UINT32_MAX;                ///< no entry: end of 
 constexpr uint64_t CACHE_BATCH_SPREAD_NS = 1'250'000'000; ///< a batch spreading wider is sorted (normal: one second)
 
 /**
- * Set up an empty cache that holds at most @p limit flows.
- *
- * @param c          cache to set up
- * @param n_buckets  initial hash buckets (1 to 2^31), rounded up to a power of two
- * @param limit      flows cached at most
- * @param policy     when flows end
- * @param export_fn  receives every flow that ended, from cache_add() or cache_expire()
- * @param ctx        passed to @p export_fn
- * @return 0, -EINVAL, -ENOMEM, or -errno if no random hash seed is available; after a failure
- *         the cache is empty, cache_add() fails with -ENOMEM
+ * Set up an empty cache; @p n_buckets is rounded up to a power of two.
+ * @return 0, -EINVAL, -ENOMEM, or -errno without a random hash seed; the cache is then empty and cache_add() fails
  */
-[[nodiscard]] int cache_init(struct flow_cache *c, uint32_t n_buckets, uint32_t limit,
-                             const struct expire_policy *policy, cache_export_fn export_fn, void *ctx);
+[[nodiscard]] int cache_init(struct flow_cache *c,               ///< cache to set up
+                             uint32_t n_buckets,                 ///< initial hash buckets (1 to 2^31)
+                             uint32_t limit,                     ///< flows cached at most
+                             const struct expire_policy *policy, ///< when flows end
+                             cache_export_fn export_fn,          ///< receives every flow that ended
+                             void *ctx                           ///< passed to @p export_fn
+);
+
+/** Free all memory. */
+void cache_destroy(struct flow_cache *c /**< cache from cache_init() */);
 
 /**
- * Free all memory.
+ * Add the counters of one interval. Intervals should come in time order, which keeps the lists sorted.
  *
- * @param c  cache from cache_init()
+ * The record of a flow ends if its packets had stopped for longer than its timeout before the interval, or if its NAT
+ * mapping changed (a connection of another internal host): it is exported, and the interval starts a new one. An
+ * interval whose mapping was not found is kept apart from those with one.
+ * @return 0, -ENOMEM, or -ENOSPC for a new flow if the cache is full or its bucket has 32 flows (not by chance)
  */
-void cache_destroy(struct flow_cache *c);
+[[nodiscard]] int cache_add(struct flow_cache *c,       ///< cache
+                            const struct flow_key *key, ///< flow identity
+                            const struct flow_val *val  ///< counters of the interval, added to the cached flow
+);
+
+/** Begin a batch: the intervals of one drained map. */
+void cache_batch_begin(struct flow_cache *c /**< cache */);
 
 /**
- * Add the counters of one measurement interval.
- *
- * A cached flow whose packets stopped for longer than its timeout before this interval began
- * ended there: it is exported, and the interval starts a new record. Intervals should come in
- * time order, one map after the other, which keeps the lists sorted.
- *
- * @param c    cache
- * @param key  flow identity
- * @param val  counters of the interval, added to the cached flow
- * @return 0, -ENOSPC if the flow is new and the cache holds @p limit flows, or -ENOMEM
+ * End a batch. If its intervals spread over more than CACHE_BATCH_SPREAD_NS (the map collected longer than usual), the
+ * flows it updated are sorted into time order, so that none that ended waits behind a younger one.
  */
-[[nodiscard]] int cache_add(struct flow_cache *c, const struct flow_key *key, const struct flow_val *val);
+void cache_batch_end(struct flow_cache *c /**< cache */);
 
-/**
- * Begin a batch: the intervals of one drained map.
- *
- * @param c  cache
- */
-void cache_batch_begin(struct flow_cache *c);
+/** Remove and export the flows that have ended: O(flows exported), not O(flows cached). @return flows exported */
+uint32_t cache_expire(struct flow_cache *c, ///< cache
+                      uint64_t now_ns,      ///< CLOCK_MONOTONIC time
+                      bool force            ///< export every flow (shutdown)
+);
 
-/**
- * End a batch. If its intervals spread over more than CACHE_BATCH_SPREAD_NS (the map collected
- * longer than usual), the flows it updated are sorted into time order, so that no flow that
- * ended waits behind a younger one of the same batch.
- *
- * @param c  cache
- */
-void cache_batch_end(struct flow_cache *c);
-
-/**
- * Remove and export every flow that has ended at @p now_ns, or every flow if @p force.
- * Costs O(flows exported), not O(flows cached).
- *
- * @param c       cache
- * @param now_ns  current CLOCK_MONOTONIC time
- * @param force   export every flow (shutdown)
- * @return number of flows exported
- */
-uint32_t cache_expire(struct flow_cache *c, uint64_t now_ns, bool force);
-
-/**
- * Memory the cache has allocated: entries and buckets, used or not.
- *
- * @param c  cache
- * @return bytes
- */
-[[nodiscard]] size_t cache_memory(const struct flow_cache *c);
+/** Memory allocated for entries and buckets, used or not. @return bytes */
+[[nodiscard]] size_t cache_memory(const struct flow_cache *c /**< cache */);
 
 #endif // TCXFLOW_CACHE_H

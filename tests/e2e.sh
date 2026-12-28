@@ -9,18 +9,14 @@
 #                                                              QinQ 400/500: 10.45.0.1 - 10.45.0.2
 #                              [dp  tcol] --- wan    quiet: the collector restart test
 #
-# "dp" plays the router's dataplane namespace, "mgmt" its management side. tcxflow runs in mgmt
-# with "netns dp", meters dp-up, the trunk trk and its VLAN interface trk.300, and exports IPFIX
-# to two nfcapd collectors in mgmt. The test sends traffic with known packet and byte counts, then
-# checks "tcxflow stats", "tcxflow interfaces" and the records nfdump decoded, and that a
-# restarted collector decodes the first message it gets. Finally it replaces a metered interface
-# by one with the same name and index, and deletes "dp", under a running tcxflow: both times it
-# must exit with status 1.
+# "dp" plays the router's dataplane namespace, "mgmt" its management side: tcxflow runs there with "netns dp", meters
+# dp-up, the trunk trk and its VLAN interface trk.300, and exports to two nfcapd collectors. The test sends traffic with
+# known packet and byte counts, then checks "tcxflow stats", "tcxflow interfaces" and the records nfdump decoded.
+# Further parts: a restarted collector, NAT in dp, and interfaces and a namespace that go away under a running tcxflow.
 #
-# The namespaces get unique names (tcxf<pid>-lan, ...), and tcxflow and its collectors live in
-# their own: the test can run on a live host without touching its namespaces or services.
+# The namespaces get unique names (tcxf<pid>-lan, ...): the test can run on a live host without touching its own.
 #
-# Needs root, iproute2, nfdump (nfcapd), iperf3.   Usage: sudo tests/e2e.sh
+# Needs root, iproute2, nfdump (nfcapd), iperf3, nftables.   Usage: sudo tests/e2e.sh
 
 set -euo pipefail
 
@@ -42,7 +38,7 @@ FAIL=0
 PIDS=()
 
 [[ $EUID == 0 ]] || { echo "run as root"; exit 1; }
-for tool in ip nfcapd nfdump iperf3; do
+for tool in ip nfcapd nfdump iperf3 nft timeout; do
     command -v "$tool" >/dev/null || { echo "missing tool: $tool"; exit 1; }
 done
 
@@ -153,8 +149,7 @@ PIDS+=("$LONGPING")
 nsx "$LAN" ping -c 10 -i 0.2 -q 192.0.2.2 >/dev/null              # 10 x 84 bytes
 nsx "$DP" ping -c 3 -i 0.2 -s 100 -q 192.0.2.2 >/dev/null         # 3 x 128 bytes, from the router
 ((V6)) && nsx "$LAN" ping -6 -c 5 -i 0.2 -q 2001:db8::2 >/dev/null # 5 x 104 bytes
-# 1000 UDP datagrams with 1000 bytes payload, all from one socket (one flow). They go to a
-# static neighbour that does not exist: no ICMP errors come back to disturb the sender.
+# 1000 UDP datagrams of one flow, to a static neighbor that does not exist: no ICMP errors disturb the sender.
 nsx "$DP" ip neigh add 192.0.2.99 lladdr 02:00:00:00:00:99 dev dp-up nud permanent
 nsx "$LAN" bash -c 'exec 3>/dev/udp/192.0.2.99/5000; for i in {1..1000}; do printf "%1000s" "" >&3; done'
 nsx "$DP" ping -c 4 -i 0.2 -q 10.30.0.2 >/dev/null # VLAN 300
@@ -204,8 +199,7 @@ else
     fail "stopped with status $RC"
     cat "$WORK/tcxflow.log"
 fi
-# The final export may still wait in a collector's socket buffer: a collector stopped before it
-# read it would miss records the other one has.
+# The final export may still wait in a socket buffer: a collector stopped before it read it would miss records.
 for _ in {1..50}; do
     queued=$(ip netns exec "$MGMT" ss -Hunl "( sport = :$PORT1 or sport = :$PORT2 )" | awk '{q += $2} END {print q + 0}')
     [[ $queued == 0 ]] && break
@@ -249,8 +243,7 @@ check "VLAN 300 out, trunk (tag)" "proto icmp and dst ip 10.30.0.2 and out if $T
 check "VLAN 300 in, trunk (tag)" "proto icmp and src ip 10.30.0.2 and in if $TRUNK and src vlan 300" 4 336
 check "VLAN 300 out, trk.300 (config)" "proto icmp and dst ip 10.30.0.2 and out if $SUB300 and dst vlan 300" 4 336
 check "QinQ out, trunk: service VLAN 400" "proto icmp and dst ip 10.45.0.2 and out if $TRUNK and dst vlan 400" 3 252
-# nfdump 1.7 has no format tag for the customer VLAN (IPFIX 245/255); its JSON output shows it.
-# Older versions (1.7.3 in Ubuntu 24.04) do not decode that element: then the service VLAN only.
+# nfdump 1.7 shows the customer VLAN (IPFIX 245/255) only as JSON, 1.7.3 (Ubuntu 24.04) not at all.
 JSON=$("${NFDUMP[@]}" -o json "proto icmp and src ip 10.45.0.2 and in if $TRUNK")
 VL=$(awk -F' : ' '/"src_vlan"/ {v = $2 + 0} /"cust_vlanID"/ {print v "/" $2 + 0}' <<<"$JSON" | sort -u)
 if [[ $VL == "400/500" ]]; then
@@ -273,8 +266,8 @@ else
     diff "$WORK/c1.records" "$WORK/c2.records" | head -10
 fi
 
-# Wait for a tcxflow that must exit with status 1 and log why. Args: pid, log, message, description.
-expect_exit() {
+# Wait for a tcxflow that must exit with status 1 and log why.
+expect_exit() { # pid, log, message, description
     local rc=0
     for _ in {1..50}; do kill -0 "$1" 2>/dev/null || break; sleep 0.1; done
     if kill -0 "$1" 2>/dev/null; then
@@ -293,8 +286,7 @@ expect_exit() {
 }
 
 # --- a collector restarts: it must decode the first message it gets, though nothing follows -----
-# A quiet interface: IPv6 off and a static neighbour, so the test's datagrams are its only flows,
-# and the first message after the restart is the one with the record checked.
+# A quiet interface, IPv6 off and a static neighbor: the first message after the restart has the record checked.
 ip link add tcol netns "$DP" type veth peer name tcol-peer netns "$WAN"
 if ((V6)); then
     nsx "$DP" sysctl -qw net.ipv6.conf.tcol.disable_ipv6=1
@@ -393,8 +385,183 @@ else
     cat "$WORK/tcxflow-full.log"
 fi
 
-# --- an interface replaced by one with the same name and index: the kernel detached tcxflow's
-# links from the old one, so nothing is metered any more; tcxflow must notice and exit ------
+# --- nat: internal and external addresses, though only the outside interface dp-up is metered ----
+# dp masquerades lan and forwards its port 8443 to lan; once more with a flowtable, which forwards most packets past
+# netfilter. The VLAN interface is given by an altname, which must not hide its VLAN ID.
+nsx "$DP" ip link property add dev trk.300 altname cust300
+cat >"$WORK/nat.conf" <<EOF
+netns            $DP
+interface        dp-up
+interface        cust300
+collector        127.0.0.1:$PORT3
+inactive-timeout 1
+export-interval  0
+nat              on
+socket           $WORK/nat.sock
+EOF
+nat_rules() {
+    nsx "$DP" nft -f - <<EOF
+table inet tcxf {
+    chain pre {
+        type nat hook prerouting priority -100
+        iifname dp-up meta nfproto ipv4 tcp dport 8443 dnat ip to 10.10.1.2:5201
+        iifname dp-up icmp type echo-request ip saddr 192.0.2.3 dnat ip to 10.10.1.2
+    }
+    chain post {
+        type nat hook postrouting priority 100
+        oifname dp-up masquerade
+    }
+}
+EOF
+}
+flowtable_rules() {
+    nsx "$DP" nft -f - <<EOF
+table inet tcxf {
+    flowtable fast {
+        hook ingress priority 0
+        devices = { dp-lan, dp-up }
+    }
+    chain forward {
+        type filter hook forward priority 0
+        meta l4proto { tcp, udp } flow add @fast
+    }
+}
+EOF
+}
+# A TCP transfer whose ends count their segments: SENT_C and SENT_S.
+transfer() { # client namespace, server namespace, iperf3 options of the client
+    local c0 s0 server
+    ip netns exec "$2" timeout 30s iperf3 -s -1 >/dev/null 2>&1 &
+    server=$!
+    PIDS+=("$server")
+    sleep 0.5
+    c0=$(tcp_sent "$1")
+    s0=$(tcp_sent "$2")
+    if ! nsx "$1" timeout 25s iperf3 -n 5M "${@:3}" >/dev/null; then
+        kill "$server" 2>/dev/null || true
+        wait "$server" || true
+        fail "iperf3 ${*:3}"
+    elif ! wait "$server"; then
+        fail "iperf3 server ${*:3}"
+    fi
+    SENT_C=$(($(tcp_sent "$1") - c0))
+    SENT_S=$(($(tcp_sent "$2") - s0))
+}
+# As check, for connections from outside: the first packet, not tracked yet, may have a record of its own.
+check_from_outside() { # description, nfdump filter, its NAT part, connections, packets
+    local pkts bytes nat
+    read -r pkts bytes < <(total "$2")
+    read -r nat _ < <(total "$2 and $3")
+    if [[ $pkts == "$5" && $nat -ge $(($5 - $4)) ]]; then
+        printf 'ok    %-36s %6s packets %9s bytes\n' "$1" "$pkts" "$bytes"
+    else
+        fail "$1: got $pkts packets, $nat with the internal address, expected $5"
+    fi
+}
+nat_rules || fail "NAT rules"
+# A second internal host. wan refuses pings to 192.0.2.3, and sends as many errors as it is asked for.
+nsx "$LAN" ip addr add 10.10.1.3/24 dev lan0
+nsx "$WAN" sysctl -qw net.ipv4.icmp_ratelimit=0
+nsx "$WAN" nft -f - <<EOF || fail "reject rule"
+table ip tcxf {
+    chain input {
+        type filter hook input priority 0
+        ip daddr 192.0.2.3 icmp type echo-request reject with icmp admin-prohibited
+    }
+}
+EOF
+for name in NAT "NAT, flowtable"; do
+    if [[ $name != NAT ]] && ! flowtable_rules; then
+        printf 'SKIP  %s (not in this kernel)\n' "$name"
+        continue
+    fi
+    mkdir "$WORK/$name"
+    ip netns exec "$MGMT" nfcapd -b 127.0.0.1 -p "$PORT3" -w "$WORK/$name" >/dev/null 2>&1 &
+    COLL=$!
+    PIDS+=("$COLL")
+    sleep 1
+    "${TCX[@]}" --config "$WORK/nat.conf" >"$WORK/tcxflow-nat.log" 2>&1 &
+    DAEMON=$!
+    PIDS+=("$DAEMON")
+    wait_started $DAEMON "$WORK/tcxflow-nat.log"
+    transfer "$LAN" "$WAN" -c 192.0.2.2
+    OUT4=$SENT_C IN4=$SENT_S
+    transfer "$WAN" "$LAN" -c 192.0.2.1 -p 8443
+    FWD_IN=$SENT_C FWD_OUT=$SENT_S
+    if ((V6)); then
+        transfer "$LAN" "$WAN" -c 2001:db8::2
+        OUT6=$SENT_C IN6=$SENT_S
+    fi
+    nsx "$LAN" bash -c 'exec 3>/dev/udp/192.0.2.99/5001; for i in {1..20}; do printf x >&3; done'
+    # Two internal hosts ping the same server at once.
+    ip netns exec "$LAN" ping -I 10.10.1.3 -c 5 -i 0.2 -q 192.0.2.2 >/dev/null &
+    PING=$!
+    PIDS+=("$PING")
+    nsx "$LAN" ping -I 10.10.1.2 -c 3 -i 0.2 -q 192.0.2.2 >/dev/null
+    wait $PING || fail "$name: ping"
+    if ((V6)); then nsx "$LAN" ping -6 -c 3 -i 0.2 -q 2001:db8::2 >/dev/null; fi
+    nsx "$WAN" ping -I 192.0.2.3 -c 8 -i 0.2 -q 192.0.2.1 >/dev/null
+    nsx "$LAN" ping -c 2 -i 0.2 -q 192.0.2.3 >/dev/null || true                                   # refused
+    nsx "$LAN" bash -c 'for i in 1 2 3; do printf x >/dev/udp/192.0.2.2/5002; done' || true # port unreachable
+    sleep 0.2
+    IFACES=$("${TCX[@]}" --config "$WORK/nat.conf" interfaces)
+    kill -TERM $DAEMON
+    wait $DAEMON || fail "$name: tcxflow failed"
+    sleep 0.5
+    kill -TERM $COLL
+    wait $COLL || true
+    NFDUMP=(nfdump -R "$WORK/$name" -N -q)
+    check "$name: TCP out" \
+        "proto tcp and src ip 10.10.1.2 and src nat ip 192.0.2.1 and dst port 5201 and out if $UP" "$OUT4" -
+    check "$name: TCP in" \
+        "proto tcp and src port 5201 and dst ip 192.0.2.1 and dst nat ip 10.10.1.2 and in if $UP" "$IN4" -
+    check_from_outside "$name: port forward in" "dst ip 192.0.2.1 and dst port 8443 and in if $UP" \
+        "dst nat ip 10.10.1.2 and dst nat port 5201" 2 "$FWD_IN"
+    check "$name: port forward out" \
+        "src ip 10.10.1.2 and src port 5201 and src nat ip 192.0.2.1 and src nat port 8443 and out if $UP" "$FWD_OUT" -
+    if ((V6)); then
+        check "$name: IPv6 TCP out" "proto tcp and src ip fd00:1::2 and out if $UP" "$OUT6" -
+        check "$name: IPv6 TCP in" \
+            "proto tcp and src ip 2001:db8::2 and src port 5201 and dst ip 2001:db8::1 and in if $UP" "$IN6" -
+    fi
+    check "$name: UDP out" "proto udp and src ip 10.10.1.2 and src nat ip 192.0.2.1 and dst port 5001" 20 580
+    for host in "10.10.1.2 3" "10.10.1.3 5"; do
+        read -r ip n <<<"$host"
+        check "$name: ping out, $ip" "proto icmp and icmp-type 8 and src ip $ip and src nat ip 192.0.2.1 and
+            dst ip 192.0.2.2 and out if $UP" "$n" $((n * 84))
+        check "$name: ping reply in, $ip" "proto icmp and icmp-type 0 and src ip 192.0.2.2 and dst ip 192.0.2.1 and
+            dst nat ip $ip and in if $UP" "$n" $((n * 84))
+    done
+    if ((V6)); then
+        check "$name: IPv6 ping out" "proto icmp6 and icmp-type 128 and src ip fd00:1::2 and out if $UP" 3 312
+        check "$name: IPv6 ping reply in" "proto icmp6 and icmp-type 129 and dst ip 2001:db8::1 and in if $UP" 3 312
+    fi
+    check_from_outside "$name: forwarded ping in" "proto icmp and icmp-type 8 and src ip 192.0.2.3 and in if $UP" \
+        "dst nat ip 10.10.1.2" 1 8
+    check "$name: forwarded ping, reply out" "proto icmp and icmp-type 0 and src ip 10.10.1.2 and
+        src nat ip 192.0.2.1 and dst ip 192.0.2.3 and out if $UP" 8 672
+    check "$name: error about a ping" "proto icmp and icmp-type 3 and icmp-code 13 and src ip 192.0.2.3 and
+        dst ip 192.0.2.1 and dst nat ip 10.10.1.2 and in if $UP" 2 224
+    check "$name: error about UDP" "proto icmp and icmp-type 3 and icmp-code 3 and src ip 192.0.2.2 and
+        dst ip 192.0.2.1 and dst nat ip 10.10.1.2 and in if $UP" 3 171
+done
+nsx "$DP" nft delete table inet tcxf 2>/dev/null || true
+if grep -q '^cust300 *[0-9]* 300 ' <<<"$IFACES"; then
+    ok "VLAN interface given by its altname: VLAN 300"
+else
+    fail "VLAN interface given by its altname"
+    echo "$IFACES"
+fi
+# Without CAP_SYS_ADMIN libbpf cannot find the kernel's lookup: refused, not silently without NAT.
+if command -v setpriv >/dev/null; then
+    ip netns exec "$MGMT" setpriv --bounding-set=-sys_admin "$TCXFLOW" --nat on -i lo \
+        --collector "127.0.0.1:$PORT1" --socket "$WORK/nocap.sock" >"$WORK/tcxflow-nocap.log" 2>&1 &
+    DAEMON=$!
+    PIDS+=("$DAEMON")
+    expect_exit $DAEMON "$WORK/tcxflow-nocap.log" "nat: no connection tracking" "nat without the kernel's lookup"
+fi
+
+# --- an interface replaced by one with the same name and index: tcxflow must notice and exit ---
 nsx "$DP" ip link add trep type veth peer name trep-peer
 REP=$(nsx "$DP" cat /sys/class/net/trep/ifindex)
 cat >"$WORK/replace.conf" <<EOF
@@ -407,8 +574,7 @@ EOF
 DAEMON=$!
 PIDS+=("$DAEMON")
 wait_started $DAEMON "$WORK/tcxflow-replace.log"
-# One ip process for both: done long before tcxflow's next check, which then finds the name and
-# the index unchanged.
+# One ip process for both: tcxflow's next check finds the name and the index unchanged.
 printf 'link del trep\nlink add trep index %s type veth peer name trep-peer\n' "$REP" | nsx "$DP" ip -batch -
 expect_exit $DAEMON "$WORK/tcxflow-replace.log" "interface trep is gone" "interface replaced (index $REP)"
 

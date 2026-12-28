@@ -53,8 +53,7 @@ uint16_t vlan_parse(FILE *fp, const char *name, char *lower, size_t lowerlen) {
     return 0;
 }
 
-/* Read from /proc, not with the SIOCGIFVLAN ioctl: that ioctl loads the 8021q module even on
- * hosts without any VLAN. */
+/* Read from /proc: the SIOCGIFVLAN ioctl loads the 8021q module even on hosts without any VLAN. */
 static uint16_t lookup(const char *name, char *lower, size_t lowerlen) {
     FILE *fp = fopen(VLAN_CONFIG, "re");
     uint16_t vid = 0;

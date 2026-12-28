@@ -22,7 +22,7 @@ static constexpr size_t LINE_MAX_LEN = 512; ///< longest configuration file line
 const char *const config_options[CONFIG_N_OPTIONS] = {
     "interface",        "collector",       "netns",       "inactive-timeout",
     "active-timeout",   "max-flows",       "cache-flows", "observation-domain",
-    "template-refresh", "export-interval", "socket",
+    "template-refresh", "export-interval", "nat",         "socket",
 };
 
 static int set_number(const char *key, const char *value, unsigned long min, unsigned long max, uint32_t *out,
@@ -37,6 +37,15 @@ static int set_number(const char *key, const char *value, unsigned long min, uns
         return -1;
     }
     *out = (uint32_t)num;
+    return 0;
+}
+
+static int set_switch(const char *key, const char *value, bool *out, char *err, size_t errlen) {
+    if (strcmp(value, "on") != 0 && strcmp(value, "off") != 0) {
+        (void)snprintf(err, errlen, "%s must be on or off", key);
+        return -1;
+    }
+    *out = !strcmp(value, "on");
     return 0;
 }
 
@@ -109,21 +118,15 @@ void config_init(struct config *cfg) {
     cfg->inactive_timeout = 15;
     cfg->active_timeout = 1800;
     cfg->max_flows = 131072;
-    // RFC 7011 reserves domain 0 for messages without a specific observation domain; flow
-    // records have one (the metered interfaces).
-    cfg->observation_domain = 1;
+    cfg->observation_domain = 1; // RFC 7011: 0 is for messages without a specific domain
     memcpy(cfg->socket, CONFIG_DEFAULT_SOCKET, sizeof(CONFIG_DEFAULT_SOCKET));
 }
 
-/*
- * The one place that knows the options: the command line and the configuration file both come
- * here, so they cannot drift apart and every check exists only once.
- */
+/* The one place that knows the options: command line and configuration file cannot drift apart. */
 int config_set(struct config *cfg, const char *key, const char *value, char *err, size_t errlen) {
     bool known = false;
 
-    // An option missing from config_options would work in the file but not on the command line.
-    for (int i = 0; i < CONFIG_N_OPTIONS && !known; i++) {
+    for (int i = 0; i < CONFIG_N_OPTIONS && !known; i++) { // one not listed would not work on the command line
         known = !strcmp(key, config_options[i]);
     }
     if (!known) {
@@ -156,6 +159,9 @@ int config_set(struct config *cfg, const char *key, const char *value, char *err
     }
     if (!strcmp(key, "observation-domain")) {
         return set_number(key, value, 0, UINT32_MAX, &cfg->observation_domain, err, errlen);
+    }
+    if (!strcmp(key, "nat")) {
+        return set_switch(key, value, &cfg->nat, err, errlen);
     }
     if (!strcmp(key, "netns")) {
         if (strchr(value, '/') && value[0] != '/') {
@@ -237,8 +243,7 @@ int config_read(struct config *cfg, FILE *fp, const char *name, char *err, size_
             return -1;
         }
     }
-    // fgets() also stops on a read error: a half-read file must not pass as complete.
-    if (ferror(fp)) {
+    if (ferror(fp)) { // fgets() stops there too: a half-read file must not pass as complete
         (void)snprintf(err, errlen, "%s: %s", name, strerror(errno));
         return -1;
     }

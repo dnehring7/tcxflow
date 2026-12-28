@@ -97,7 +97,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            make gcc clang libbpf-dev bpftool pkg-config nfdump iperf3
+            make gcc clang libbpf-dev bpftool pkg-config nfdump iperf3 nftables
 
       - name: BPF & end-to-end tests
         run: |

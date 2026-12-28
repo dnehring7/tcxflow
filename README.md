@@ -16,6 +16,8 @@ separate network namespace.
   and DCCP.
 - VLAN-aware: 802.1Q and QinQ VLAN IDs are part of each flow and exported.
 - Works on any interface type: NICs, bonds, bridges, VLAN, VXLAN, WireGuard, mirror ports.
+- NAT: exports the internal and the external address of translated TCP, UDP and ICMP flows, though
+  only the outside interface is metered (`nat on`).
 - Counts what is on the wire: GRO/TSO and BIG TCP packets as their real segments, layer 3 bytes.
 - Never drops or changes packets. It runs in front of other tcx programs, which cannot hide
   packets from it.
@@ -28,19 +30,19 @@ separate network namespace.
 | Distribution | Kernel | Build dependencies |
 |---|---|---|
 | Debian 13 (trixie) and later | 6.12 | `apt install make gcc clang libbpf-dev bpftool pkg-config` |
-| Fedora 45 and later | ≥ 7.2 | `dnf install make gcc clang libbpf-devel bpftool pkgconf-pkg-config` |
+| Fedora 45 and later | ≥ 7.3 | `dnf install make gcc clang libbpf-devel bpftool pkgconf-pkg-config` |
 | AlmaLinux 10 and later | 6.12 | `dnf install make gcc clang libbpf-devel bpftool pkgconf-pkg-config` (libbpf-devel is in CRB, enabled by default since 10.1) |
 
 In general: Linux ≥ 6.6 (tcx) with BTF (`CONFIG_DEBUG_INFO_BTF`, enabled by all of the
 distributions above) and libbpf ≥ 1.5. Building needs a C23 compiler (GCC ≥ 14 or clang ≥ 19),
 clang ≥ 19 for the BPF program, and bpftool. tcxflow runs as root, or with `CAP_BPF`,
 `CAP_NET_ADMIN`, `CAP_PERFMON` (the BPF program reads the packet's network header offset from
-the kernel) and, for `netns`, `CAP_SYS_ADMIN`.
+the kernel) and, for `netns` and `nat`, `CAP_SYS_ADMIN`.
 
 Every release is built and unit-tested with GCC and with clang on Debian 13 (GCC 14.2, clang 19,
 libbpf 1.5), AlmaLinux 10.3 (GCC 14.4, clang 22, libbpf 1.7) and Fedora 45 (GCC 16.2, clang 23,
 libbpf 1.7). The BPF and end-to-end tests run in CI on Linux 7.0, and were run on the 6.12
-kernels of Debian 13 and AlmaLinux 10, on Fedora's 7.2, and with Debian 13 on mainline Linux 6.6.
+kernels of Debian 13 and AlmaLinux 10, on Fedora's 7.3, and with Debian 13 on mainline Linux 6.6.
 
 ## Installation
 
@@ -118,6 +120,7 @@ active-timeout   120
 | `observation-domain` | IPFIX observation domain id (0–4294967295) | 1 |
 | `template-refresh` | send the IPFIX templates at least this often, in seconds (1–86400) | 60 |
 | `export-interval` | send a partly filled IPFIX message after this many seconds (0–60; 0: every second) | 10 |
+| `nat` | `on`: export the addresses before and after NAT, see [NAT](#nat) | `off` |
 | `socket` | control socket for `stats` and `interfaces`, an absolute path | `/run/tcxflow/tcxflow.sock` |
 
 `option value` and `option = value` are both accepted, and `#` starts a comment.
@@ -134,7 +137,7 @@ sudo tcxflow --netns dataplane -i eth0 --collector 192.0.2.10:4739
 
 Options only for the command line:
 
-| Option | |
+| Option | Description |
 |---|---|
 | `-c`, `--config FILE` | read this configuration file instead of `/etc/tcxflow/tcxflow.conf`, always |
 | `-v`, `--verbose` | also show libbpf's informational and debug messages |
@@ -147,7 +150,7 @@ Options only for the command line:
 tcxflow [OPTIONS] [run|stats|interfaces|check]
 ```
 
-| Command | |
+| Command | Description |
 |---|---|
 | `run` (default) | run the exporter in the foreground; systemd starts it like this |
 | `stats` | counters of the running exporter |
@@ -213,12 +216,16 @@ second of traffic. Timeouts, aggregation and the IPFIX encoding run in userspace
 What it costs:
 
 - **Per packet** (kernel): one hash lookup in a preallocated BPF map and two atomic adds;
-  a new flow adds one insert. No memory allocation, no locks held across packets.
+  a new flow adds one insert, and with `nat` one connection tracking lookup (130–180 ns on a
+  Core i5-10210U). Only ICMP costs more with `nat` for every packet, about 20 ns. No memory
+  allocation, no locks held across packets.
 - **Per second** (userspace): work in proportion to the flows that had packets or ended in
   that second, never to all cached flows. A hash table finds a flow, and lists in time order
   let the expiry stop at the first flow that is still running. With 1 million cached but quiet
   flows, tcxflow uses about 1% of one CPU, almost all of it in the kernel's walk of the
   drained map (see [Sizing](#sizing)); a full scan of the cache, as older designs do, cost 7%.
+  The hash (SipHash-1-3) has a random seed, and its time does not depend on it: a sender cannot
+  choose addresses that slow the lookups down.
 - **Memory** is allocated up front or reused: the BPF maps are preallocated, freed cache
   entries are reused, and the cache has a hard limit. tcxflow does not grow over time: in a
   40-minute run at 20,000 new flows per second (38 million flows exported), RSS stayed flat
@@ -227,7 +234,8 @@ What it costs:
 
 ### What is exported
 
-Two IPFIX templates are used, 256 for IPv4 and 257 for IPv6. Each record contains:
+Two IPFIX templates are used, 256 for IPv4 and 257 for IPv6; `nat` adds two more, see
+[NAT](#nat). Each record contains:
 
 - source and destination address and port
 - `icmpTypeCode`, `protocolIdentifier`, `ipClassOfService`, `tcpControlBits`
@@ -243,17 +251,18 @@ down or restarted) gets them before that message is sent again, and one that mis
 before the next; the other collectors are not affected. tcxflow logs when a collector refuses or
 messages cannot be sent, and when it is reachable again.
 
-Messages are sized to fit the path MTU towards every collector (112 to 1400 bytes; 464 if it is
-unknown, for 512-byte packets as RFC 7011 asks), so exporting through a VPN or tunnel does not
-fragment them. Below 284 bytes the templates go in messages of their own. When many flows end at
-once and a socket buffer fills up, tcxflow waits for the collector up to 200 ms per second, and
-up to 5 seconds for the final export at shutdown.
+Messages are sized to fit the path MTU towards every collector (112 to 1400 bytes, with `nat` at
+least 148; 464 if it is unknown, for 512-byte packets as RFC 7011 asks), so exporting through a VPN
+or tunnel does not fragment them. The minimum is one IPv6 record: a path must have room for that
+much UDP payload. Below 284 bytes (520 with `nat`) the templates go in messages of their own. When
+many flows end at once and a socket buffer fills up, tcxflow waits for the collector up to 200 ms
+per second, and up to 5 seconds for the final export at shutdown.
 
 How the counting works:
 
 - **Where it counts.** tcxflow counts on the interface, like the NetFlow of a hardware
-  router. Ingress is measured before DNAT and egress after SNAT, and the counts include
-  packets the firewall drops later.
+  router. Ingress is measured before DNAT and egress after SNAT (`nat` adds the other side), and
+  the counts include packets the firewall drops later.
 - **Other tcx programs** on the same interface run after tcxflow: it attaches in front of the
   programs already there, so their verdicts (drop, redirect, or `TCX_PASS`, which ends the
   chain, as Cilium's programs return) cannot hide packets from it. On egress it sees packets
@@ -285,10 +294,66 @@ How the counting works:
 - **Flows are keyed by the DSCP,** not by the ECN bits, which change within a connection
   (handshake not-ECT, data ECT(0), CE under congestion) and would split it into several flows.
   `ipClassOfService` is the flow's DSCP with the ECN bits of its first packet.
-- **What it does not do:** NetFlow v9 output, NAT event logging and sampling. With tunnel
-  offloads (VXLAN, Geneve, GRE segmentation by the NIC), every segment repeats the inner
-  headers too, but only the outer ones are counted per segment: bytes of such overlay traffic
-  come out a few percent low on the underlay interface.
+- **What it does not do:** NetFlow v9 output, NAT event logging (RFC 8158), NAT64 (see
+  [NAT](#nat)) and sampling. With tunnel offloads (VXLAN, Geneve, GRE segmentation by the NIC),
+  every segment repeats the inner headers too, but only the outer ones are counted per segment:
+  bytes of such overlay traffic come out a few percent low on the underlay interface.
+
+## NAT
+
+On a router with NAT, the outside interface sees only the router's public address. With `nat on`,
+tcxflow asks the kernel's connection tracking for the other side of every new TCP, UDP and ICMP flow.
+Metering the outside interface is then enough to account traffic to internal hosts. For the client
+10.0.0.7 behind 192.0.2.1:
+
+| Record | Source → destination | After NAT |
+|---|---|---|
+| egress, the client's packets | 10.0.0.7 → 198.51.100.2 | 192.0.2.1 → 198.51.100.2 |
+| ingress, the replies | 198.51.100.2 → 192.0.2.1 | 198.51.100.2 → 10.0.0.7 |
+
+- Source and destination are always those **before** NAT. Egress records therefore show the
+  internal address, where they show the public one without `nat`.
+- The addresses and ports after NAT are in `postNATSourceIPv4Address`,
+  `postNATDestinationIPv4Address` (or their IPv6 counterparts), `postNAPTSourceTransportPort` and
+  `postNAPTDestinationTransportPort`. Only translated flows have them, in the templates 258 (IPv4)
+  and 259 (IPv6).
+- It works for SNAT, masquerading, DNAT (port forwards) and both at once, for IPv4 and IPv6, and with
+  nftables flowtables, which forward packets past netfilter.
+- **Connection tracking must be loaded** (the module `nf_conntrack`; any NAT rule loads it) when
+  tcxflow starts, and it needs `CAP_SYS_ADMIN`, which the systemd unit grants. Otherwise tcxflow
+  exits with status 1, and systemd starts it again. To start it after the firewall, add
+  `After=nftables.service` with `systemctl edit tcxflow`.
+- **ICMP and ICMPv6:** pings belong to the internal host that sends or answers them, errors (such as
+  "port unreachable") to the host whose packet they are about. Pings with different identifiers, and
+  errors about different connections, are separate flows with `nat`, or several internal hosts would
+  share one. Ping replies are matched to the requests that went out: this needs both directions of the
+  interface, and remembers the last 16384 pings (2.5 MiB of kernel memory).
+- **Other protocols and later fragments** keep the addresses seen on the interface. Such packets of
+  several internal hosts can look the same after NAT and are then one flow, which must not be booked
+  to one of them.
+- **Incoming connections** to a port forward are known to the kernel only after their first packet;
+  tcxflow asks again on the next ones. A flow of a single packet, such as an unanswered UDP datagram,
+  stays without the internal address. If a second of measurement ends right after that first packet,
+  it gets a record of its own without the address (`flowEndReason` 4): it is counted, but not booked to
+  a host on a guess.
+- **When a public port goes to another internal host**, the old record ends (`flowEndReason` 3) and a
+  new one starts. tcxflow asks once per flow and second: if the same port, with the same remote
+  address and port, changes hosts within one second, that second is booked to the first of them.
+- **Only the default conntrack zone** (0) is looked up. Traffic tracked in other zones stays without
+  the internal address, or gets that of a connection in zone 0 with the same addresses and ports.
+- **NAT64 is not resolved.** Mainline Linux has no stateful NAT64, and the translators (Jool, TAYGA)
+  keep their sessions outside of connection tracking. Meter the inside interface instead: its IPv6
+  flows have the client's address, and with a /96 prefix such as 64:ff9b::/96 the IPv4 address of the
+  server in the last 32 bits.
+- nfdump shows and filters the addresses and ports after NAT; nfdump 1.7 does not show the IPv6 ones:
+
+  ```bash
+  nfdump -R /var/cache/nfdump -o 'fmt:%ts %pr %sa %sp %da %dp %nsa %nsp %nda %ndp %pkt %byt' 'dst nat ip 10.0.0.7'
+  ```
+
+These are flow records with packets and bytes, not the session logs of RFC 8158, which have one
+event when a session starts and one when it ends, and no counters. The events of that RFC for NAT44,
+NAT64 and address pools are not exported.
 
 ## Interface types and VLANs
 
@@ -318,8 +383,12 @@ reusing one network) stay two flows.
 - Exported per direction, like the interfaces: ingress records carry `vlanId` and, for QinQ,
   `dot1qCustomerVlanId`; egress records `postVlanId` and `postDot1qCustomerVlanId`. Untagged
   traffic has 0.
-- nfdump shows the VLAN with `%svln`/`%dvln` and filters with `vlan 100`; nfdump 1.7 shows
-  the QinQ customer VLAN only in its JSON output (`cust_vlanID`, `post_cust_vlanID`).
+- nfdump shows and filters the VLAN, but nfdump 1.7 has the QinQ customer VLAN only in its JSON
+  output (`cust_vlanID`, `post_cust_vlanID`):
+
+  ```bash
+  nfdump -R /var/cache/nfdump -o 'fmt:%ts %sa %da %svln %dvln %pkt %byt' 'vlan 100'
+  ```
 - `tcxflow interfaces` shows the VLAN of each metered VLAN interface.
 
 ## Network namespaces
@@ -372,14 +441,14 @@ What matters for flow accounting:
 ## Sizing
 
 - **`max-flows`** is the number of distinct flows tcxflow can track per second. There
-  are two maps of that size; the default of 131072 uses about 40 MiB of kernel memory.
+  are two maps of that size; the default of 131072 uses about 50 MiB of kernel memory.
   Draining a map once per second walks all of its slots, about 5 ns each: 1 ms per second
   at the default, 6 ms at 1048576. Make it as large as needed, not larger.
 - **When the table is full,** packets of new flows in that second are not counted.
   They show up as `lost` in `tcxflow stats`, with a warning in the log. Size it for
   your busiest second, with headroom.
 - **The flow cache** in userspace holds the flows until they end, at most `cache-flows` (8 ×
-  `max-flows` by default; about 116 bytes each: 1 Mi flows and 116 MiB). Long quiet flows need
+  `max-flows` by default; about 156 bytes each: 1 Mi flows and 156 MiB). Long quiet flows need
   more of it than a busy second needs table slots, so the two are set apart. When it is full,
   for example during a flood with spoofed source addresses, flows that are not cached yet are
   exported every second with `flowEndReason` 5 (lack of resources) instead. Counts stay exact,
@@ -387,13 +456,13 @@ What matters for flow accounting:
 
 ## Development
 
-| Target | |
+| Target | Description |
 |---|---|
 | `make` | build `./tcxflow` |
 | `make dev` | strict build of `tcxflow` and the tests: every warning is an error |
-| `make test` | unit tests: configuration, collectors, control socket, interfaces, VLAN lookup, IPFIX encoding, flow cache; the BPF program compiled natively for BIG TCP, jumbograms and races between CPUs (no root) |
+| `make test` | unit tests: configuration, collectors, control socket, interfaces, VLAN lookup, IPFIX encoding, flow cache; the BPF program compiled natively for BIG TCP, jumbograms, NAT and races between CPUs (no root) |
 | `sudo make test-bpf` | BPF program tests: hand-built packets via `BPF_PROG_TEST_RUN` |
-| `sudo make test-e2e` | end-to-end test in network namespaces against nfdump (needs nfdump, iperf3) |
+| `sudo make test-e2e` | end-to-end test in network namespaces against nfdump (needs nfdump, iperf3, nftables) |
 | `sudo make test-all` | all three |
 | `make indent` | format with clang-format (`.clang-format`) |
 | `make check-indent` | fail if a file is not formatted |
@@ -438,6 +507,10 @@ IPFIX sinks, and checks the decoded records against traffic with known counts:
 - `tcxflow stats` and `tcxflow interfaces`; both collectors received the same records, field
   by field; tcxflow stops with status 0;
 - a second tcxflow on the same control socket: it must refuse to start;
+- masquerading and a port forward, with and without a flowtable: the internal and external
+  addresses, and exactly the segments the hosts sent; the same for pings of two internal hosts to one
+  server, a forwarded ping, and ICMP errors;
+- `nat` without the capability it needs: it must refuse to start;
 - a collector that restarts: it must decode the first message it gets afterwards;
 - replacing a metered interface by one with the same name and index, and deleting the
   namespace, under a running tcxflow: it must exit with status 1 both times.
@@ -479,7 +552,7 @@ rpmbuild -ta tcxflow-1.2.1.tar.gz       # ~/rpmbuild/RPMS/x86_64/
 
 Source layout:
 
-| File | |
+| File | Description |
 |---|---|
 | `src/tcxflow.bpf.c` | BPF program (tcx ingress/egress) |
 | `src/flow.h` | flow key, counters and statistics shared with the BPF program |

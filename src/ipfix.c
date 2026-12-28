@@ -23,14 +23,11 @@ struct ipfix_ie {
 };
 
 /**
- * Data template: addresses first, then the fields common to IPv4 and IPv6. Only fixed-length
- * fields: every record of a template has the same size, so encoding needs no length fields and
- * the space left in a message is simple arithmetic. Ports and icmpTypeCode are both present
- * because collectors look for ICMP type and code in icmpTypeCode, not in a port field.
+ * Data template: addresses first, then the fields common to IPv4 and IPv6. All have a fixed length, so every record of
+ * a template has the same size. Collectors look for ICMP type and code in icmpTypeCode, not in a port.
  */
-#define TEMPLATE(src_id, dst_id, alen, icmp_id)                                                                        \
-    {                                                                                                                  \
-        {src_id, alen}, /* sourceIPv4Address / sourceIPv6Address */                                                    \
+#define FIELDS(src_id, dst_id, alen, icmp_id)                                                                          \
+    {src_id, alen},     /* sourceIPv4Address / sourceIPv6Address */                                                    \
         {dst_id, alen}, /* destinationIPv4Address / destinationIPv6Address */                                          \
         {7, 2},         /* sourceTransportPort */                                                                      \
         {11, 2},        /* destinationTransportPort */                                                                 \
@@ -49,24 +46,47 @@ struct ipfix_ie {
         {1, 8},         /* octetDeltaCount */                                                                          \
         {152, 8},       /* flowStartMilliseconds */                                                                    \
         {153, 8},       /* flowEndMilliseconds */                                                                      \
-        {136, 1},       /* flowEndReason */                                                                            \
-    }
+        {136, 1},       /* flowEndReason */
 
-static const struct ipfix_ie tpl_v4[] = TEMPLATE(8, 12, 4, 32);
-static const struct ipfix_ie tpl_v6[] = TEMPLATE(27, 28, 16, 139);
+/** What NAT made of the addresses and ports, at the end of the records of translated flows. */
+#define NAT_FIELDS(src_id, dst_id, alen)                                                                               \
+    {src_id, alen},     /* postNATSourceIPv4Address / postNATSourceIPv6Address */                                      \
+        {dst_id, alen}, /* postNATDestinationIPv4Address / postNATDestinationIPv6Address */                            \
+        {227, 2},       /* postNAPTSourceTransportPort */                                                              \
+        {228, 2},       /* postNAPTDestinationTransportPort */
 
-static constexpr size_t N_IE = sizeof(tpl_v4) / sizeof(tpl_v4[0]); ///< information elements per template
-static constexpr size_t TPL_LEN = 4 + (N_IE * 4);                  ///< one template record
-static constexpr size_t TPL_SET_LEN = 4 + (2 * TPL_LEN);           ///< the template set with both templates
+static const struct ipfix_ie tpl_v4[] = {FIELDS(8, 12, 4, 32)};
+static const struct ipfix_ie tpl_v6[] = {FIELDS(27, 28, 16, 139)};
+static const struct ipfix_ie tpl_nat4[] = {FIELDS(8, 12, 4, 32) NAT_FIELDS(225, 226, 4)};
+static const struct ipfix_ie tpl_nat6[] = {FIELDS(27, 28, 16, 139) NAT_FIELDS(281, 282, 16)};
 
-// The smallest message limit holds one IPv6 record, and a template on its own.
+static constexpr size_t N_IE = sizeof(tpl_v4) / sizeof(tpl_v4[0]);       ///< information elements without NAT
+static constexpr size_t N_IE_NAT = sizeof(tpl_nat4) / sizeof(tpl_v4[0]); ///< information elements with NAT
+static constexpr size_t TPL_LEN = 4 + (N_IE * 4);                        ///< one template record without NAT
+static constexpr size_t TPL_NAT_LEN = 4 + (N_IE_NAT * 4);                ///< one template record with NAT
+static constexpr unsigned N_TPL = 4;                                     ///< templates, those with NAT last
+static constexpr size_t TPL_SET_MAX = 4 + (2 * (TPL_LEN + TPL_NAT_LEN)); ///< the template set with all templates
+
+/** The templates, by template id from IPFIX_TPL_V4 on. */
+static const struct ipfix_template {
+    const struct ipfix_ie *ie; /**< information elements */
+    uint16_t n_ie;             /**< their number */
+    uint16_t rec_len;          /**< data record length */
+} templates[N_TPL] = {
+    {tpl_v4, N_IE, IPFIX_REC_V4},
+    {tpl_v6, N_IE, IPFIX_REC_V6},
+    {tpl_nat4, N_IE_NAT, IPFIX_REC_NAT4},
+    {tpl_nat6, N_IE_NAT, IPFIX_REC_NAT6},
+};
+static_assert(IPFIX_TPL_NAT4 == IPFIX_TPL_V4 + 2 && IPFIX_TPL_NAT6 == IPFIX_TPL_V6 + 2, "template ids");
+
+// In each mode the smallest limit holds the largest record and a template on its own.
 static_assert(IPFIX_HDR_LEN + 4 + IPFIX_REC_V6 == IPFIX_MSG_MIN, "IPFIX_MSG_MIN");
-static_assert(IPFIX_HDR_LEN + 4 + TPL_LEN <= IPFIX_MSG_MIN, "template message");
+static_assert(IPFIX_HDR_LEN + 4 + TPL_LEN <= IPFIX_MSG_MIN, "template message without NAT");
+static_assert(IPFIX_HDR_LEN + 4 + IPFIX_REC_NAT6 == IPFIX_MSG_MIN_NAT, "IPFIX_MSG_MIN_NAT");
+static_assert(IPFIX_HDR_LEN + 4 + TPL_NAT_LEN <= IPFIX_MSG_MIN_NAT, "template message with NAT");
 
-/*
- * Byte-wise big-endian stores: the message buffer has no alignment, and the network byte order
- * is explicit at every call instead of hidden in htonl() conversions.
- */
+/* Byte-wise big-endian stores: the message buffer has no alignment. */
 static uint8_t *put8(uint8_t *p, uint8_t v) {
     *p = v;
     return p + 1;
@@ -89,12 +109,23 @@ static uint8_t *put_bytes(uint8_t *p, const void *src, size_t len) {
     return p + len;
 }
 
-static uint8_t *put_template(uint8_t *p, uint16_t id, const struct ipfix_ie *tpl) {
-    p = put16(put16(p, id), (uint16_t)N_IE);
-    for (size_t i = 0; i < N_IE; i++) {
-        p = put16(put16(p, tpl[i].id), tpl[i].len);
+/* A template set with n templates from the first one on; returns its end. */
+static uint8_t *put_template_set(uint8_t *set, unsigned first, unsigned n) {
+    uint8_t *p = set + 4;
+
+    for (unsigned t = first; t < first + n; t++) {
+        p = put16(put16(p, (uint16_t)(IPFIX_TPL_V4 + t)), templates[t].n_ie);
+        for (size_t i = 0; i < templates[t].n_ie; i++) {
+            p = put16(put16(p, templates[t].ie[i].id), templates[t].ie[i].len);
+        }
     }
+    (void)put16(put16(set, IPFIX_SET_TEMPLATE), (uint16_t)(p - set));
     return p;
+}
+
+/* The template set with all templates in use. */
+static size_t template_set_len(const struct ipfix_exporter *x) {
+    return x->n_tpl == N_TPL ? TPL_SET_MAX : 4 + (2 * TPL_LEN);
 }
 
 static uint8_t *put_header(uint8_t *p, size_t len, uint32_t now_sec, uint32_t seq, uint32_t domain) {
@@ -107,22 +138,20 @@ static bool templates_due(const struct ipfix_exporter *x, uint64_t now_ns) {
 
 size_t ipfix_template_message(const struct ipfix_exporter *x, unsigned index, uint32_t now_sec, uint8_t *buf,
                               size_t len) {
-    const bool both = IPFIX_HDR_LEN + TPL_SET_LEN <= x->max_len;
-    const size_t msg_len = IPFIX_HDR_LEN + 4 + ((both ? 2 : 1) * TPL_LEN);
-    uint8_t *p = buf;
+    const bool all = IPFIX_HDR_LEN + template_set_len(x) <= x->max_len;
+    size_t msg_len = IPFIX_HDR_LEN + template_set_len(x);
 
-    if (index >= (both ? 1U : 2U) || msg_len > len) {
+    if (index >= (all ? 1 : x->n_tpl)) {
+        return 0;
+    }
+    if (!all) {
+        msg_len = IPFIX_HDR_LEN + 4 + 4 + (templates[index].n_ie * 4UL);
+    }
+    if (msg_len > len) {
         return 0;
     }
     // The sequence number counts data records only: a template message has that of the next one.
-    p = put_header(p, msg_len, now_sec, x->seq, x->domain);
-    p = put16(put16(p, IPFIX_SET_TEMPLATE), (uint16_t)(msg_len - IPFIX_HDR_LEN));
-    if (both || index == 0) {
-        p = put_template(p, IPFIX_TPL_V4, tpl_v4);
-    }
-    if (both || index == 1) {
-        (void)put_template(p, IPFIX_TPL_V6, tpl_v6);
-    }
+    (void)put_template_set(put_header(buf, msg_len, now_sec, x->seq, x->domain), index, all ? x->n_tpl : 1);
     return msg_len;
 }
 
@@ -133,9 +162,8 @@ static void begin_message(struct ipfix_exporter *x) {
 }
 
 /*
- * Begin a message; include the template set when a refresh is due. The templates travel in
- * the same message as the data, so a collector that just (re)started decodes it at once. Under
- * a small path MTU they leave no room for a record: then they go in messages of their own first.
+ * Begin a message, with the templates when a refresh is due: a collector that just (re)started decodes it at once.
+ * Under a small path MTU they leave no room for a record: then they go in messages of their own first.
  */
 static void start_message(struct ipfix_exporter *x, uint64_t now_ns, uint32_t now_sec) {
     x->started_ns = now_ns;
@@ -143,13 +171,10 @@ static void start_message(struct ipfix_exporter *x, uint64_t now_ns, uint32_t no
     if (!templates_due(x, now_ns)) {
         return;
     }
-    if (IPFIX_HDR_LEN + TPL_SET_LEN + 4 + IPFIX_REC_V6 <= x->max_len) {
-        uint8_t *p = put16(put16(x->msg + x->len, IPFIX_SET_TEMPLATE), (uint16_t)TPL_SET_LEN);
-
-        (void)put_template(put_template(p, IPFIX_TPL_V4, tpl_v4), IPFIX_TPL_V6, tpl_v6);
-        x->len += TPL_SET_LEN;
+    if (IPFIX_HDR_LEN + template_set_len(x) + 4 + templates[x->n_tpl - 1].rec_len <= x->max_len) {
+        x->len = (size_t)(put_template_set(x->msg + x->len, 0, x->n_tpl) - x->msg);
     } else {
-        uint8_t buf[IPFIX_HDR_LEN + TPL_SET_LEN];
+        uint8_t buf[IPFIX_HDR_LEN + TPL_SET_MAX];
         size_t n = 0;
 
         for (unsigned i = 0; (n = ipfix_template_message(x, i, now_sec, buf, sizeof(buf))) != 0; i++) {
@@ -176,14 +201,28 @@ static void open_set(struct ipfix_exporter *x, uint16_t id) {
     x->set_id = id;
 }
 
+/* Addresses and ports of one side of NAT: those in nat, or without it those seen on the interface. */
+static uint8_t *put_endpoints(uint8_t *p, const struct flow_key *k, const struct flow_nat *nat) {
+    const size_t alen = k->ipver == 6 ? 16 : 4;
+
+    p = put_bytes(p, nat ? nat->src : k->src, alen);
+    p = put_bytes(p, nat ? nat->dst : k->dst, alen);
+    if (k->proto == FLOW_PROTO_ICMP || k->proto == FLOW_PROTO_ICMPV6) { // no ports: dport is type and code
+        return put32(p, 0);
+    }
+    p = put_bytes(p, nat ? &nat->sport : &k->sport, 2); // already in network order
+    return put_bytes(p, nat ? &nat->dport : &k->dport, 2);
+}
+
 static bool fits(const struct ipfix_exporter *x, size_t rlen, uint16_t id) {
     return x->len + rlen + (x->set_id != id ? 4 : 0) <= x->max_len;
 }
 
-void ipfix_init(struct ipfix_exporter *x, uint32_t domain, uint64_t refresh_ns, uint64_t wait_ns, ipfix_send_fn send,
-                void *ctx) {
+void ipfix_init(struct ipfix_exporter *x, uint32_t domain, bool nat, uint64_t refresh_ns, uint64_t wait_ns,
+                ipfix_send_fn send, void *ctx) {
     memset(x, 0, sizeof(*x));
     x->domain = domain;
+    x->n_tpl = nat ? N_TPL : 2;
     x->tpl_refresh_ns = refresh_ns;
     x->wait_ns = wait_ns;
     x->max_len = IPFIX_MSG_MAX;
@@ -193,13 +232,15 @@ void ipfix_init(struct ipfix_exporter *x, uint32_t domain, uint64_t refresh_ns, 
 }
 
 void ipfix_set_max_len(struct ipfix_exporter *x, size_t max_len) {
+    const size_t min_len = x->n_tpl == N_TPL ? IPFIX_MSG_MIN_NAT : IPFIX_MSG_MIN;
+
     if (!max_len) { // RFC 7011: 512-byte packets when the path MTU is unknown
         max_len = IPFIX_MSG_UNKNOWN;
     }
     if (max_len > IPFIX_MSG_MAX) {
         max_len = IPFIX_MSG_MAX;
     }
-    x->max_len = max_len < IPFIX_MSG_MIN ? IPFIX_MSG_MIN : max_len;
+    x->max_len = max_len < min_len ? min_len : max_len;
 }
 
 void ipfix_tick(struct ipfix_exporter *x, uint64_t now_ns, uint32_t now_sec) {
@@ -221,9 +262,7 @@ static void send_message(struct ipfix_exporter *x, uint32_t now_sec) {
     close_set(x);
     (void)put_header(x->msg, x->len, now_sec, x->seq, x->domain);
     x->send(x->ctx, x->msg, x->len);
-    // Counted even when sending failed: the sequence number counts data records (RFC 7011), so a
-    // collector sees the gap and knows that records were lost.
-    x->seq += x->records;
+    x->seq += x->records; // even when sending failed: the gap tells the collector that records were lost (RFC 7011)
     x->n_messages++;
     x->n_records += x->records;
     x->msgs_since_tpl++;
@@ -239,13 +278,10 @@ static void split_message(struct ipfix_exporter *x, uint32_t now_sec) {
     begin_message(x);
     for (size_t off = IPFIX_HDR_LEN, end = 0; off < len; off = end) {
         const uint16_t id = get16(msg + off);
-        size_t rlen = id == IPFIX_TPL_V4 ? IPFIX_REC_V4 : IPFIX_REC_V6;
 
-        if (id == IPFIX_SET_TEMPLATE) {
-            rlen = TPL_LEN;
-        }
         end = off + get16(msg + off + 2);
-        for (size_t pos = off + 4; pos < end; pos += rlen) {
+        for (size_t pos = off + 4, rlen = 0; pos < end; pos += rlen) {
+            rlen = id == IPFIX_SET_TEMPLATE ? 4 + (get16(msg + pos + 2) * 4UL) : templates[id - IPFIX_TPL_V4].rec_len;
             if (!fits(x, rlen, id)) {
                 send_message(x, now_sec);
                 begin_message(x);
@@ -282,9 +318,9 @@ void ipfix_add(struct ipfix_exporter *x, const struct ipfix_record *rec, uint64_
     const bool v6 = k->ipver == 6;
     const bool icmp = k->proto == FLOW_PROTO_ICMP || k->proto == FLOW_PROTO_ICMPV6;
     const bool out = k->dir == FLOW_DIR_OUT;
-    const size_t alen = v6 ? 16 : 4;
-    const size_t rlen = v6 ? IPFIX_REC_V6 : IPFIX_REC_V4;
-    const uint16_t id = v6 ? IPFIX_TPL_V6 : IPFIX_TPL_V4;
+    const struct flow_nat *nat = x->n_tpl == N_TPL ? rec->nat : nullptr; // only with its template announced
+    const uint16_t id = (uint16_t)((v6 ? IPFIX_TPL_V6 : IPFIX_TPL_V4) + (nat ? 2 : 0));
+    const size_t rlen = templates[id - IPFIX_TPL_V4].rec_len;
     const __be16 none = 0;
     uint8_t *p = nullptr;
 
@@ -299,22 +335,22 @@ void ipfix_add(struct ipfix_exporter *x, const struct ipfix_record *rec, uint64_
         open_set(x, id);
     }
 
-    p = put_bytes(x->msg + x->len, k->src, alen);
-    p = put_bytes(p, k->dst, alen);
-    p = put_bytes(p, icmp ? &none : &k->sport, 2); // ports are already in network order
-    p = put_bytes(p, icmp ? &none : &k->dport, 2);
+    // Source and destination are those before NAT, as in RFC 8158, though egress packets were seen after it.
+    p = put_endpoints(x->msg + x->len, k, out ? nat : nullptr);
     p = put_bytes(p, icmp ? &k->dport : &none, 2); // ICMP type and code
     p = put8(put8(p, k->proto), rec->tos);
     p = put16(p, k->proto == FLOW_PROTO_TCP ? rec->tcp_flags : 0);
     p = put32(put32(p, k->in_if), k->out_if);
-    // The VLAN of the metered interface in this direction: like ingressInterface/egressInterface,
-    // the elements of the other direction stay 0.
+    // The VLAN of the metered interface; the elements of the other direction stay 0.
     p = put16(put16(p, out ? 0 : rec->vlan), out ? rec->vlan : 0);
     p = put16(put16(p, out ? 0 : rec->vlan_inner), out ? rec->vlan_inner : 0);
     p = put8(p, k->dir);
     p = put64(put64(p, rec->packets), rec->bytes);
     p = put64(put64(p, rec->start_ms), rec->end_ms);
-    (void)put8(p, rec->end_reason);
+    p = put8(p, rec->end_reason);
+    if (nat) {
+        (void)put_endpoints(p, k, out ? nullptr : nat);
+    }
 
     x->len += rlen;
     x->records++;

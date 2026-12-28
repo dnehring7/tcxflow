@@ -11,24 +11,15 @@
 #include <stdint.h>
 #include <time.h>
 
-#define TCXFLOW_VERSION "v1.2.1" ///< release version, the same as its git tag; the Makefile reads it from here
+#define TCXFLOW_VERSION "v1.3.0" ///< release version, the same as its git tag; the Makefile reads it from here
 
 constexpr uint64_t NSEC_PER_SEC = 1'000'000'000; ///< nanoseconds per second
 constexpr uint64_t NSEC_PER_MSEC = 1'000'000;    ///< nanoseconds per millisecond
 
-/**
- * Log a message to stderr (journald when run by systemd), prefixed with "tcxflow: ".
- *
- * @param fmt  printf() format, followed by its arguments
- */
-[[gnu::format(printf, 1, 2)]] void log_msg(const char *fmt, ...);
+/** Log a message to stderr (journald when run by systemd), prefixed with "tcxflow: ". */
+[[gnu::format(printf, 1, 2)]] void log_msg(const char *fmt /**< printf() format, followed by its arguments */, ...);
 
-/**
- * Current time of a clock.
- *
- * @param clk  CLOCK_MONOTONIC, CLOCK_REALTIME, ...
- * @return nanoseconds
- */
-[[nodiscard]] uint64_t clock_ns(clockid_t clk);
+/** Current time of a clock. @return nanoseconds */
+[[nodiscard]] uint64_t clock_ns(clockid_t clk /**< CLOCK_MONOTONIC, CLOCK_REALTIME, ... */);
 
 #endif // TCXFLOW_UTIL_H
